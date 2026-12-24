@@ -84,9 +84,12 @@ async def test_ads_crud_privacy_and_tracking(client, admin_headers, db):
         assert click.json() == {"message": "Click tracked"}
         impression = await client.post(f"/api/ads/{ad_id}/impression")
         assert impression.json() == {"message": "Impression tracked"}
-        after = await client.get(f"/api/ads/{ad_id}")
+        # Admin requests bypass the public cache, so tracking counters are fresh.
+        after = await client.get(f"/api/ads/{ad_id}", headers=admin_headers)
         assert after.json()["ad"]["clicks"] == 1
         assert after.json()["ad"]["impressions"] == 1
+        public_after = await client.get(f"/api/ads/{ad_id}")
+        assert public_after.status_code == 200
 
         missing = await client.get("/api/ads/999999")
         assert missing.status_code == 404

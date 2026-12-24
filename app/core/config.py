@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     # newsletter broadcast/digest is redirected to these addresses only.
     broadcast_override_emails: str | None = None
 
+    public_cache_refresh_enabled: bool = True
+
     base_dir: Path = BASE_DIR
     upload_dir: Path = BASE_DIR / "uploads"
     static_dir: Path = BASE_DIR / "public"

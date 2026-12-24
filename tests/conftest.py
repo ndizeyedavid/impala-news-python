@@ -18,6 +18,7 @@ os.environ["BROADCAST_OVERRIDE_EMAILS"] = (
 os.environ["PUBLIC_API_BASE"] = "http://127.0.0.1:8000"
 os.environ["PUBLIC_SITE_BASE"] = "http://localhost:8080"
 os.environ["NODE_ENV"] = "development"
+os.environ["PUBLIC_CACHE_REFRESH_ENABLED"] = "false"
 
 import asyncio  # noqa: E402
 
@@ -28,6 +29,7 @@ import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
 
 from app.core.database import engine  # noqa: E402
+from app.core.public_cache import public_cache  # noqa: E402
 from app.core.rate_limit import contact_rate_limiter, feedback_rate_limiter  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -70,6 +72,7 @@ def _seed_admin_fixture():
 async def client():
     contact_rate_limiter.reset()
     feedback_rate_limiter.reset()
+    public_cache.clear()
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
         yield c

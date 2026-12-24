@@ -18,6 +18,7 @@ from app.core.middleware import (
     ExpressCorsMiddleware,
     SecurityHeadersMiddleware,
 )
+from app.core.public_cache import PublicCacheMiddleware
 from app.services.audio_service import audio_job_manager
 from app.services.email_jobs import email_job_manager
 
@@ -85,7 +86,9 @@ app = FastAPI(
     default_response_class=ExpressJSONResponse,
 )
 
-# Middleware: last added runs outermost. Order: Security -> CORS -> BodyLimit -> app.
+# Middleware: last added runs outermost.
+# Order: Security -> CORS -> BodyLimit -> PublicCache -> app.
+app.add_middleware(PublicCacheMiddleware)
 app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(ExpressCorsMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
