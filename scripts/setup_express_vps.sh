@@ -151,6 +151,14 @@ server {
 EOF
 ln -sfn /etc/nginx/sites-available/impala-backend /etc/nginx/sites-enabled/impala-backend
 rm -f /etc/nginx/sites-enabled/default
+# Compress JSON responses (large admin dashboard/analytics payloads).
+cat >/etc/nginx/conf.d/impala-gzip.conf <<'EOF'
+gzip_vary on;
+gzip_proxied any;
+gzip_comp_level 5;
+gzip_min_length 1024;
+gzip_types application/json application/javascript text/css text/plain text/xml application/xml image/svg+xml;
+EOF
 nginx -t
 
 echo "[7/7] Starting services (PM2 + nginx) and installing boot hook..."

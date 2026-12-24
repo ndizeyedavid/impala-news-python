@@ -131,6 +131,14 @@ echo "[3/6] Writing HTTPS nginx configuration..."
 write_https_config
 ln -sfn /etc/nginx/sites-available/impala-backend /etc/nginx/sites-enabled/impala-backend
 rm -f /etc/nginx/sites-enabled/default
+# Compress JSON responses (large admin dashboard/analytics payloads).
+cat >/etc/nginx/conf.d/impala-gzip.conf <<'EOF'
+gzip_vary on;
+gzip_proxied any;
+gzip_comp_level 5;
+gzip_min_length 1024;
+gzip_types application/json application/javascript text/css text/plain text/xml application/xml image/svg+xml;
+EOF
 nginx -t
 service nginx restart >/dev/null 2>&1 || nginx
 

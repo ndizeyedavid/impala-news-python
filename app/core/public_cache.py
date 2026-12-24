@@ -20,18 +20,20 @@ from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.config import settings
+from app.core.security import decode_token
 
 logger = logging.getLogger("impala.cache")
 
 REFRESH_HEADER = "x-impala-cache-refresh"
 REFRESH_TOKEN = secrets.token_hex(16)
 MAX_ENTRIES = 256
-MAX_ENTRY_BYTES = 1_500_000
-MAX_TOTAL_BYTES = 24_000_000
+MAX_ENTRY_BYTES = 4_000_000
+MAX_TOTAL_BYTES = 32_000_000
 
 # Backup server: shorter TTLs (~30-60s) since admin writes hit Express first.
 SLUG_POLICY = (60.0, 300.0)
 DEFAULT_POLICY = (30.0, 300.0)
+ADMIN_POLICY = (30.0, 300.0)
 
 _ARTICLE_SLUG = re.compile(r"^/api/articles/slug/[^/]+$")
 _CACHEABLE_PATHS = [
@@ -52,6 +54,22 @@ _CACHEABLE_PATHS = [
     re.compile(r"^/api/auctions/\d+$"),
 ]
 
+# Authenticated admin read endpoints (dashboard, analytics, inboxes, etc.).
+_ADMIN_PATHS = [
+    re.compile(r"^/api/articles$"),
+    re.compile(r"^/api/categories$"),
+    re.compile(r"^/api/comments$"),
+    re.compile(r"^/api/ads$"),
+    re.compile(r"^/api/advertisements$"),
+    re.compile(r"^/api/auctions$"),
+    re.compile(r"^/api/newsletter$"),
+    re.compile(r"^/api/newsletter/broadcasts$"),
+    re.compile(r"^/api/feedback$"),
+    re.compile(r"^/api/contact$"),
+    re.compile(r"^/api/media$"),
+    re.compile(r"^/api/popups$"),
+]
+
 _INVALIDATION_RULES = [
     (("POST",), re.compile(r"^/api/articles$")),
     (("PUT", "DELETE"), re.compile(r"^/api/articles/\d+$")),
@@ -64,6 +82,16 @@ _INVALIDATION_RULES = [
     (("POST", "PUT", "DELETE"), re.compile(r"^/api/advertisements(?:/\d+)?$")),
     (("POST", "PUT", "DELETE"), re.compile(r"^/api/auctions(?:/\d+)?$")),
     (("POST",), re.compile(r"^/api/auctions/\d+/bid$")),
+    (("PATCH", "DELETE"), re.compile(r"^/api/contact/\d+$")),
+    (("PATCH", "DELETE"), re.compile(r"^/api/feedback/\d+$")),
+    (("POST",), re.compile(r"^/api/feedback/read-all$")),
+    (("POST",), re.compile(r"^/api/popups$")),
+    (("PUT", "DELETE"), re.compile(r"^/api/popups/\d+$")),
+    (("POST",), re.compile(r"^/api/newsletter/subscribe$")),
+    (("PATCH",), re.compile(r"^/api/newsletter/\d+/toggle$")),
+    (("DELETE",), re.compile(r"^/api/newsletter/\d+$")),
+    (("POST",), re.compile(r"^/api/newsletter/send$")),
+    (("POST",), re.compile(r"^/api/newsletter/send-digest$")),
 ]
 
 
@@ -155,16 +183,37 @@ class PublicCacheMiddleware:
                 await self.app(scope, receive, send)
             return
 
-        policy = cache_policy(path)
+        authorization = headers.get("authorization")
+        scope_name = "public"
+        policy: tuple[float, float] | None
+        if authorization:
+            # Authenticated requests are only cached for admin GET read endpoints,
+            # and only after validating an admin/superadmin JWT.
+            if not authorization.startswith("Bearer "):
+                await self.app(scope, receive, send)
+                return
+            try:
+                payload = decode_token(authorization[7:])
+            except Exception:
+                await self.app(scope, receive, send)
+                return
+            if payload.get("role") not in ("admin", "superadmin"):
+                await self.app(scope, receive, send)
+                return
+            if not any(pattern.fullmatch(path) for pattern in _ADMIN_PATHS):
+                await self.app(scope, receive, send)
+                return
+            scope_name = "admin"
+            policy = ADMIN_POLICY
+        else:
+            policy = cache_policy(path)
         if policy is None:
-            await self.app(scope, receive, send)
-            return
-        if headers.get("authorization"):
             await self.app(scope, receive, send)
             return
 
         query = scope.get("query_string", b"").decode("latin-1")
-        key = f"{path}?{query}" if query else path
+        base_key = f"{path}?{query}" if query else path
+        key = f"{scope_name}:{base_key}"
         now = time.monotonic()
 
         if not internal:
@@ -175,7 +224,10 @@ class PublicCacheMiddleware:
                     return
                 if now < entry.expires_stale:
                     await self._send_cached(send, entry, "STALE")
-                    self._schedule_refresh(key, scope)
+                    if scope_name == "admin":
+                        self._schedule_refresh(key, scope, authorization)
+                    else:
+                        self._schedule_refresh(key, scope)
                     return
                 public_cache.delete(key)
 
@@ -234,15 +286,15 @@ class PublicCacheMiddleware:
         await send({"type": "http.response.start", "status": entry.status, "headers": headers})
         await send({"type": "http.response.body", "body": entry.body})
 
-    def _schedule_refresh(self, key: str, scope: Scope) -> None:
+    def _schedule_refresh(self, key: str, scope: Scope, authorization: str | None = None) -> None:
         if not settings.public_cache_refresh_enabled:
             return
         if key in public_cache._refreshing:
             return
         public_cache._refreshing.add(key)
-        asyncio.create_task(self._refresh(key, scope))
+        asyncio.create_task(self._refresh(key, scope, authorization))
 
-    async def _refresh(self, key: str, scope: Scope) -> None:
+    async def _refresh(self, key: str, scope: Scope, authorization: str | None = None) -> None:
         try:
             server = scope.get("server") or ("127.0.0.1", settings.port)
             port = int(server[1]) if server and server[1] else settings.port
@@ -250,8 +302,11 @@ class PublicCacheMiddleware:
             path = raw_path.decode("latin-1") if raw_path else str(scope.get("path", ""))
             query = scope.get("query_string", b"").decode("latin-1")
             url = f"http://127.0.0.1:{port}{path}" + (f"?{query}" if query else "")
+            refresh_headers = {REFRESH_HEADER: REFRESH_TOKEN}
+            if authorization:
+                refresh_headers["authorization"] = authorization
             async with httpx.AsyncClient(timeout=20.0) as client:
-                await client.get(url, headers={REFRESH_HEADER: REFRESH_TOKEN})
+                await client.get(url, headers=refresh_headers)
         except Exception as exc:  # pragma: no cover - best-effort background refresh
             logger.debug("Public cache refresh failed for %s: %s", key, exc)
         finally:

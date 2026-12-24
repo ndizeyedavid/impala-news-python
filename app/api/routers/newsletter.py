@@ -16,6 +16,7 @@ from app.core.deps import AdminUser, SessionDep
 from app.core.errors import ApiError, TextError, json_response
 from app.core.http import api_guard, read_json_body
 from app.core.jsutil import js_number, js_parse_int, js_truthy, utcnow
+from app.core.public_cache import public_cache
 from app.core.sql import rowcount
 from app.models.communications import EmailBroadcast, EmailJob, NewsletterSubscriber
 from app.models.content import Article, Category
@@ -104,6 +105,7 @@ async def unsubscribe(request: Request, session: SessionDep) -> Response:
                 .where(NewsletterSubscriber.email == email)
                 .values(is_active=False)
             )
+            public_cache.clear()
         return HTMLResponse(content=unsubscribe_html(), status_code=200)
     except Exception:
         logger.exception("Unsubscribe error")

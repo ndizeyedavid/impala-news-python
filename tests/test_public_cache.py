@@ -6,6 +6,7 @@ import time
 import uuid
 
 from app.core.public_cache import CacheEntry, cache_policy, public_cache, should_invalidate
+from tests.conftest import forge_token
 
 
 def test_cache_policy_and_invalidation_rules():
@@ -26,7 +27,11 @@ def test_cache_policy_and_invalidation_rules():
     assert should_invalidate("POST", "/api/articles/12/comments")
     assert should_invalidate("PATCH", "/api/comments/5")
     assert should_invalidate("POST", "/api/auctions/3/bid")
+    assert should_invalidate("PUT", "/api/popups/3")
+    assert should_invalidate("PATCH", "/api/contact/2")
+    assert should_invalidate("POST", "/api/newsletter/subscribe")
     assert not should_invalidate("POST", "/api/articles/12/view")
+    assert not should_invalidate("POST", "/api/popups/3/impression")
     assert not should_invalidate("POST", "/api/articles/12/listen")
     assert not should_invalidate("POST", "/api/ads/9/click")
     assert not should_invalidate("POST", "/api/ads/9/impression")
@@ -47,14 +52,26 @@ async def test_cache_hit_and_auth_bypass(client, admin_headers):
     assert second.content == first.content
     assert second.headers.get("content-type") == first.headers.get("content-type")
 
-    # Authenticated/admin requests always bypass the public cache.
-    bypass = await client.get("/api/articles?status=all&limit=1", headers=admin_headers)
-    assert bypass.status_code == 200
-    assert bypass.headers.get("x-cache") is None
-    bypass_again = await client.get("/api/articles?status=all&limit=1", headers=admin_headers)
-    assert bypass_again.headers.get("x-cache") is None
+    # Authenticated admin GETs use a separate admin cache (never the public entry).
+    admin_url = "/api/articles?status=all&limit=1"
+    admin_first = await client.get(admin_url, headers=admin_headers)
+    assert admin_first.status_code == 200
+    assert admin_first.headers.get("x-cache") == "MISS"
+    admin_second = await client.get(admin_url, headers=admin_headers)
+    assert admin_second.headers.get("x-cache") == "HIT"
+    assert admin_second.content == admin_first.content
 
-    # A non-cacheable public route is never marked/cached.
+    # Non-admin authenticated requests bypass the admin cache.
+    author_headers = {"Authorization": f"Bearer {forge_token(1, 'author@test.local', 'author')}"}
+    author_first = await client.get(admin_url, headers=author_headers)
+    assert author_first.status_code == 200
+    assert author_first.headers.get("x-cache") is None
+    author_second = await client.get(admin_url, headers=author_headers)
+    assert author_second.headers.get("x-cache") is None
+
+    # Polling and detail routes are never cached.
+    status = await client.get("/api/articles/746/audio/status")
+    assert status.headers.get("x-cache") is None
     detail = await client.get("/api/articles/746")
     if detail.status_code == 200:
         assert detail.headers.get("x-cache") is None
@@ -81,7 +98,7 @@ async def test_cache_invalidated_by_content_mutation(client, admin_headers, db):
 
     # Tracking calls must not clear the cache.
     public_cache.set(
-        "/api/articles/latest?limit=2",
+        "public:/api/articles/latest?limit=2",
         CacheEntry(
             status=200,
             body=b'{"success":true,"data":[]}',
