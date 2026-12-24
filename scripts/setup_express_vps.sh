@@ -15,6 +15,8 @@
 #   ENV_FILE     production .env to install as $APP_DIR/.env (default /tmp/impala-backend.env)
 #   SOURCE_ARCHIVE optional .tar.gz of the backend source; when present it is used
 #                  instead of git cloning (useful for private repos without VPS Git creds)
+#   DOMAIN, LETSENCRYPT_EMAIL  optional; when set and setup_https_vps.sh is next to this
+#                  script, HTTPS is enabled automatically via certbot after nginx starts.
 set -euo pipefail
 
 if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
@@ -29,6 +31,8 @@ APP_NAME="${APP_NAME:-impala-backend}"
 PORT="${PORT:-4000}"
 ENV_FILE="${ENV_FILE:-/tmp/impala-backend.env}"
 SOURCE_ARCHIVE="${SOURCE_ARCHIVE:-/tmp/impala-backend-src.tar.gz}"
+DOMAIN="${DOMAIN:-}"
+LETSENCRYPT_EMAIL="${LETSENCRYPT_EMAIL:-}"
 
 export DEBIAN_FRONTEND=noninteractive
 
@@ -126,8 +130,12 @@ cat >/etc/nginx/sites-available/impala-backend <<EOF
 server {
     listen 80 default_server;
     listen [::]:80 default_server;
-    server_name _;
+    server_name ${DOMAIN:-_} _;
     client_max_body_size 10m;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
 
     location / {
         proxy_pass http://127.0.0.1:${PORT};
@@ -153,7 +161,10 @@ pm2 save
 
 cat >/usr/local/bin/impala-start-services <<'EOF'
 #!/bin/bash
-# Starts nginx + PM2 apps for the Impala benchmark VPS (no systemd available).
+# Starts nginx, cron and PM2 apps for the Impala VPS (no systemd available).
+if ! pgrep -x cron >/dev/null 2>&1; then
+  service cron start >/dev/null 2>&1 || cron >/dev/null 2>&1 || true
+fi
 if ! pgrep -x nginx >/dev/null 2>&1; then
   service nginx start >/dev/null 2>&1 || nginx >/dev/null 2>&1 || true
 fi
@@ -192,3 +203,13 @@ echo "--- health via nginx ---"
 curl -fsS "http://127.0.0.1/api/health"; echo
 echo "--- pm2 status ---"
 pm2 status
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -n "$DOMAIN" && -f "${SCRIPT_DIR}/setup_https_vps.sh" ]]; then
+  if [[ -f "/etc/letsencrypt/live/${DOMAIN}/fullchain.pem" || -n "$LETSENCRYPT_EMAIL" ]]; then
+    echo "--- enabling HTTPS for ${DOMAIN} ---"
+    DOMAIN="$DOMAIN" LETSENCRYPT_EMAIL="$LETSENCRYPT_EMAIL" \
+      APP_DIR="$APP_DIR" APP_NAME="$APP_NAME" PORT="$PORT" \
+      bash "${SCRIPT_DIR}/setup_https_vps.sh"
+  fi
+fi

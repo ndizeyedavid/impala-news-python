@@ -128,3 +128,20 @@ Notes:
 - FastAPI Cloud Hobby instances still scale to zero when idle, so the first request after idle may be a cold start. Jobs run as in-process asyncio tasks; `audio_jobs`/`email_jobs` status polling resumes leftover queued/running jobs if an instance restarted.
 - Local `/uploads` storage is ephemeral on cloud; existing content uses Cloudinary URLs, and live admin uploads via the frontend go directly to Cloudinary.
 - Create admin users with `uv run python scripts/create_admin.py <email> <password> [name]`.
+
+## Express VPS scripts (Ubuntu without systemd)
+
+`scripts/setup_express_vps.sh` provisions the legacy Express backend on an Ubuntu VPS: installs Node.js LTS, nginx and PM2, clones `impala-backend` (or uses `SOURCE_ARCHIVE=/tmp/impala-backend-src.tar.gz` for private repos without VPS Git credentials), installs dependencies, starts the app behind nginx on port 80, configures PM2 log rotation, and adds a `/etc/sandbox_run.sh` boot hook because systemd is unavailable.
+
+```bash
+ENV_FILE=/tmp/impala-backend.env DOMAIN=api.example.com LETSENCRYPT_EMAIL=you@example.com \
+  bash scripts/setup_express_vps.sh
+```
+
+`scripts/setup_https_vps.sh` enables HTTPS on an existing install: installs `certbot` + `cron`, issues a Let's Encrypt certificate with the webroot challenge, rewrites nginx for HTTP→HTTPS redirect + TLS reverse proxy, updates `PUBLIC_API_BASE`, and schedules `certbot renew` twice daily.
+
+```bash
+DOMAIN=api.example.com LETSENCRYPT_EMAIL=you@example.com bash scripts/setup_https_vps.sh
+# later, with the certificate already issued:
+DOMAIN=api.example.com bash scripts/setup_https_vps.sh
+```
