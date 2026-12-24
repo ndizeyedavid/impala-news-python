@@ -11,6 +11,7 @@ from app.models.communications import (
     EmailJob,
     Feedback,
     NewsletterSubscriber,
+    Popup,
 )
 from app.models.content import Article, Category, Comment, User
 from app.models.promotions import Ad, Advertisement, Auction, Bid, Media
@@ -334,6 +335,33 @@ def serialize_contact(item: ContactMessage) -> dict[str, Any]:
     }
 
 
+def serialize_popup(popup: Popup) -> dict[str, Any]:
+    return {
+        "id": popup.id,
+        "title": popup.title,
+        "body": popup.body,
+        "imageUrl": popup.image_url,
+        "ctaLabel": popup.cta_label,
+        "ctaUrl": popup.cta_url,
+        "ctaAction": popup.cta_action,
+        "format": popup.format,
+        "pageTarget": popup.page_target,
+        "categorySlug": popup.category_slug,
+        "triggerType": popup.trigger_type,
+        "triggerValue": popup.trigger_value,
+        "frequency": popup.frequency,
+        "priority": popup.priority,
+        "startsAt": prisma_iso(popup.starts_at),
+        "endsAt": prisma_iso(popup.ends_at),
+        "isActive": popup.is_active,
+        "impressions": popup.impressions,
+        "clicks": popup.clicks,
+        "dismissals": popup.dismissals,
+        "createdAt": prisma_iso(popup.created_at),
+        "updatedAt": prisma_iso(popup.updated_at),
+    }
+
+
 def serialize_email_job(job: EmailJob) -> dict[str, Any]:
     return {
         "id": job.id,
@@ -370,6 +398,7 @@ __all__ = [
     "serialize_email_job",
     "serialize_feedback",
     "serialize_media",
+    "serialize_popup",
     "serialize_seller",
     "serialize_subscriber",
     "serialize_user_login",

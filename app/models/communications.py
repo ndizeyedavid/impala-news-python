@@ -60,6 +60,33 @@ class ContactMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), nullable=False, default=utcnow)
 
 
+class Popup(Base):
+    __tablename__ = "popups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    image_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cta_label: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cta_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cta_action: Mapped[str] = mapped_column(Text, nullable=False, default="link")
+    format: Mapped[str] = mapped_column(Text, nullable=False, default="modal")
+    page_target: Mapped[str] = mapped_column(Text, nullable=False, default="all")
+    category_slug: Mapped[str | None] = mapped_column(Text, nullable=True)
+    trigger_type: Mapped[str] = mapped_column(Text, nullable=False, default="delay")
+    trigger_value: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    frequency: Mapped[str] = mapped_column(Text, nullable=False, default="once_per_session")
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=False), nullable=True)
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=False), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    impressions: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    clicks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    dismissals: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), nullable=False, default=utcnow)
+
+
 class AudioJob(Base):
     __tablename__ = "audio_jobs"
 
@@ -98,4 +125,5 @@ __all__ = [
     "EmailJob",
     "Feedback",
     "NewsletterSubscriber",
+    "Popup",
 ]

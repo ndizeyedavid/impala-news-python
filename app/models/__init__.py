@@ -8,6 +8,7 @@ from app.models.communications import (
     EmailJob,
     Feedback,
     NewsletterSubscriber,
+    Popup,
 )
 from app.models.content import Article, Category, Comment, User
 from app.models.enums import ArticleStatus, AuctionStatus, UserRole
@@ -31,6 +32,7 @@ __all__ = [
     "Feedback",
     "Media",
     "NewsletterSubscriber",
+    "Popup",
     "User",
     "UserRole",
 ]

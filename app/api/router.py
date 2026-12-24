@@ -19,6 +19,7 @@ from app.api.routers import (
     health,
     media,
     newsletter,
+    popups,
     upload,
 )
 
@@ -38,5 +39,6 @@ api_router.include_router(feedback.router)
 api_router.include_router(media.router)
 api_router.include_router(upload.router)
 api_router.include_router(newsletter.router)
+api_router.include_router(popups.router)
 
 __all__ = ["api_router"]
