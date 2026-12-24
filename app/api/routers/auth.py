@@ -1,20 +1,22 @@
-"""Authentication routes (login + inline /me check)."""
+"""Authentication routes (login + inline /me check + password update)."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
 from fastapi import APIRouter, Request
 from sqlalchemy import select
 
-from app.core.deps import SessionDep
+from app.core.deps import CurrentUser, SessionDep
 from app.core.errors import ApiError
-from app.core.http import read_json_body
-from app.core.jsutil import js_truthy
+from app.core.http import api_guard, read_json_body
+from app.core.jsutil import js_truthy, utcnow
 from app.core.security import (
     create_access_token,
     decode_token,
+    hash_password,
     verify_password_async,
 )
 from app.models.content import User
@@ -70,6 +72,44 @@ async def me(request: Request, session: SessionDep) -> Any:
         raise
     except Exception:
         raise ApiError(401, {"message": "Invalid token"}) from None
+
+
+@router.put("/password", summary="Update the logged-in user's password")
+async def update_password(request: Request, user: CurrentUser, session: SessionDep) -> Any:
+    body = await read_json_body(request)
+    async with api_guard({"message": "Server error"}):
+        current_password = (
+            body.get("currentPassword")
+            if body.get("currentPassword") is not None
+            else body.get("current_password")
+        )
+        new_password = (
+            body.get("newPassword") if body.get("newPassword") is not None else body.get("new_password")
+        )
+        if (
+            not isinstance(current_password, str)
+            or not isinstance(new_password, str)
+            or not current_password
+            or not new_password
+        ):
+            raise ApiError(400, {"message": "Current password and new password are required"})
+        if len(new_password) < 8:
+            raise ApiError(400, {"message": "New password must be at least 8 characters"})
+
+        user_id = user.get("id")
+        if isinstance(user_id, bool) or not isinstance(user_id, int):
+            raise ApiError(401, {"message": "Invalid or expired token"})
+        db_user = await session.get(User, user_id)
+        if db_user is None:
+            raise ApiError(404, {"message": "User not found"})
+        if not await verify_password_async(current_password, db_user.password_hash):
+            raise ApiError(400, {"message": "Current password is incorrect"})
+
+        new_hash = await asyncio.to_thread(hash_password, new_password)
+        db_user.password_hash = new_hash
+        db_user.updated_at = utcnow()
+        await session.flush()
+        return {"success": True, "message": "Password updated successfully"}
 
 
 __all__ = ["router"]
