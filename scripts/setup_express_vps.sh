@@ -74,6 +74,13 @@ if ! command -v pm2 >/dev/null 2>&1; then
 fi
 hash -r
 echo "PM2 $(pm2 -v 2>/dev/null | tail -1)"
+# Keep Prisma's verbose query logs from filling the small overlay disk.
+if ! pm2 list 2>/dev/null | grep -q "pm2-logrotate"; then
+  pm2 install pm2-logrotate >/dev/null 2>&1 || true
+fi
+pm2 set pm2-logrotate:max_size 10M >/dev/null 2>&1 || true
+pm2 set pm2-logrotate:retain 3 >/dev/null 2>&1 || true
+pm2 set pm2-logrotate:compress true >/dev/null 2>&1 || true
 
 echo "[4/7] Cloning/updating Express backend..."
 if [[ -f "$SOURCE_ARCHIVE" ]]; then
