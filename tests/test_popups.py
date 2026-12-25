@@ -153,3 +153,47 @@ async def test_popups_validation_and_crud_flow(client, admin_headers, db):
         assert again.json() == {"success": False, "error": "Popup not found"}
     finally:
         await db.execute("DELETE FROM popups WHERE id = $1", popup_id)
+
+
+async def test_popup_newsletter_cta_action(client, admin_headers, db):
+    unique = uuid.uuid4().hex[:8]
+    created = await client.post(
+        "/api/popups",
+        headers=admin_headers,
+        json={
+            "title": f"Newsletter {unique}",
+            "body": "Get our weekly digest in your inbox.",
+            "ctaAction": "newsletter",
+            "ctaLabel": "Join the briefing",
+            "ctaUrl": None,
+            "format": "modal",
+        },
+    )
+    assert created.status_code == 201, created.text
+    popup = created.json()["popup"]
+    popup_id = popup["id"]
+    try:
+        assert popup["ctaAction"] == "newsletter"
+        assert popup["ctaLabel"] == "Join the briefing"
+        assert popup["ctaUrl"] is None
+
+        # Newsletter action without a custom button label is also valid.
+        updated = await client.put(
+            f"/api/popups/{popup_id}",
+            headers=admin_headers,
+            json={"ctaLabel": None},
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["popup"]["ctaAction"] == "newsletter"
+        assert updated.json()["popup"]["ctaLabel"] is None
+
+        # Unknown CTA actions are still rejected.
+        invalid = await client.put(
+            f"/api/popups/{popup_id}",
+            headers=admin_headers,
+            json={"ctaAction": "subscribe"},
+        )
+        assert invalid.status_code == 400
+        assert invalid.json()["error"] == "Invalid CTA action"
+    finally:
+        await db.execute("DELETE FROM popups WHERE id = $1", popup_id)

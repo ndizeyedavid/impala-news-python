@@ -17,7 +17,7 @@ from app.schemas.serializers import serialize_popup
 
 router = APIRouter(prefix="/popups", tags=["Popups"])
 
-_CTA_ACTIONS = {"link", "feedback", "dismiss", "none"}
+_CTA_ACTIONS = {"link", "feedback", "newsletter", "dismiss", "none"}
 _FORMATS = {"modal", "banner"}
 _PAGE_TARGETS = {"all", "home", "articles", "category"}
 _TRIGGER_TYPES = {"delay", "scroll", "exit_intent"}
