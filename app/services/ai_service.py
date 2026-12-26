@@ -18,7 +18,7 @@ logger = logging.getLogger("impala.ai")
 ALLOWED_LANGUAGES = ("auto", "en", "rw", "fr", "sw")
 OUTPUT_LANGUAGE_CODES = ("en", "rw", "fr", "sw")
 LANGUAGE_NAMES = {"en": "English", "rw": "Kinyarwanda", "fr": "French", "sw": "Swahili"}
-DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 
 MAX_ARTICLE_CHARS = 14000
 MAX_QUESTION_CHARS = 1000
@@ -281,7 +281,7 @@ async def answer_question(
         *history[-MAX_HISTORY_MESSAGES:],
         {"role": "user", "content": question},
     ]
-    raw = await call_groq(messages, json_mode=False, max_tokens=800, temperature=0.4)
+    raw = await call_groq(messages, json_mode=False, max_tokens=1200, temperature=0.4)
     answer = str(raw or "").strip()
     if not answer:
         raise AIUnavailableError("AI returned an empty response. Please try again.")

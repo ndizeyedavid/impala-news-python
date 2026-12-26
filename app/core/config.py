@@ -37,7 +37,7 @@ class Settings(BaseSettings):
 
     # Groq (OpenAI-compatible) powers AI summaries + article Q&A.
     groq_api_key: str | None = None
-    groq_model: str = "llama-3.3-70b-versatile"
+    groq_model: str = "openai/gpt-oss-120b"
     groq_api_url: str = "https://api.groq.com/openai/v1/chat/completions"
 
     # Testing safety switch: comma-separated email addresses. When set, every
