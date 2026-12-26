@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.jsutil import utcnow
@@ -80,4 +82,26 @@ class Comment(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), nullable=False, default=utcnow)
 
 
-__all__ = ["Article", "Category", "Comment", "User"]
+class ArticleAiSummary(Base):
+    __tablename__ = "article_ai_summaries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    article_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("articles.id", ondelete="CASCADE", onupdate="CASCADE"),
+        nullable=False,
+    )
+    # Requested cache key: auto | en | rw | fr | sw
+    language: Mapped[str] = mapped_column(Text, nullable=False)
+    # Actual language the model wrote in (when language == "auto").
+    output_language: Mapped[str | None] = mapped_column(Text, nullable=True)
+    content_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    key_points: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
+    important_details: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
+    model: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), nullable=False, default=utcnow)
+
+
+__all__ = ["Article", "ArticleAiSummary", "Category", "Comment", "User"]

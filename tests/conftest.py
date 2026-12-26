@@ -30,7 +30,12 @@ import pytest_asyncio  # noqa: E402
 
 from app.core.database import engine  # noqa: E402
 from app.core.public_cache import public_cache  # noqa: E402
-from app.core.rate_limit import contact_rate_limiter, feedback_rate_limiter  # noqa: E402
+from app.core.rate_limit import (  # noqa: E402
+    ai_ask_rate_limiter,
+    ai_summary_rate_limiter,
+    contact_rate_limiter,
+    feedback_rate_limiter,
+)
 from app.main import app  # noqa: E402
 
 TEST_DATABASE_DSN = "postgresql://postgres@127.0.0.1:5433/impala_pytest"
@@ -72,6 +77,8 @@ def _seed_admin_fixture():
 async def client():
     contact_rate_limiter.reset()
     feedback_rate_limiter.reset()
+    ai_summary_rate_limiter.reset()
+    ai_ask_rate_limiter.reset()
     public_cache.clear()
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:

@@ -14,6 +14,7 @@ def test_cache_policy_and_invalidation_rules():
     assert cache_policy("/api/articles/latest") == (30.0, 300.0)
     assert cache_policy("/api/articles/slug/hello-world") == (60.0, 300.0)
     assert cache_policy("/api/articles/123/comments") == (30.0, 300.0)
+    assert cache_policy("/api/articles/123/ai-summary") == (30.0, 300.0)
     assert cache_policy("/api/categories") == (30.0, 300.0)
     assert cache_policy("/api/ads/9") == (30.0, 300.0)
     assert cache_policy("/api/articles/123") is None
@@ -28,6 +29,9 @@ def test_cache_policy_and_invalidation_rules():
     assert should_invalidate("PATCH", "/api/comments/5")
     assert should_invalidate("POST", "/api/auctions/3/bid")
     assert should_invalidate("PUT", "/api/popups/3")
+    assert should_invalidate("POST", "/api/ai-summaries/5/regenerate")
+    assert should_invalidate("DELETE", "/api/ai-summaries/5")
+    assert not should_invalidate("POST", "/api/articles/12/ask")
     assert should_invalidate("PATCH", "/api/contact/2")
     assert should_invalidate("POST", "/api/contact")
     assert should_invalidate("POST", "/api/feedback")

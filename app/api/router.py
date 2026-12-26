@@ -7,6 +7,7 @@ from fastapi import APIRouter
 from app.api.routers import (
     ads,
     advertisements,
+    ai,
     article_audio,
     article_comments,
     articles,
@@ -27,6 +28,8 @@ api_router = APIRouter(prefix="/api")
 api_router.include_router(health.router)
 api_router.include_router(auth.router)
 api_router.include_router(articles.router)
+api_router.include_router(ai.articles_router)
+api_router.include_router(ai.router)
 api_router.include_router(article_comments.router)
 api_router.include_router(article_audio.router)
 api_router.include_router(categories.router)

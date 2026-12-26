@@ -43,6 +43,7 @@ _CACHEABLE_PATHS = [
     re.compile(r"^/api/articles/breaking/all$"),
     re.compile(r"^/api/articles/search$"),
     re.compile(r"^/api/articles/\d+/comments$"),
+    re.compile(r"^/api/articles/\d+/ai-summary$"),
     re.compile(r"^/api/categories$"),
     re.compile(r"^/api/categories/[^/]+$"),
     re.compile(r"^/api/ads$"),
@@ -96,6 +97,8 @@ _INVALIDATION_RULES = [
     (("DELETE",), re.compile(r"^/api/newsletter/\d+$")),
     (("POST",), re.compile(r"^/api/newsletter/send$")),
     (("POST",), re.compile(r"^/api/newsletter/send-digest$")),
+    (("POST",), re.compile(r"^/api/ai-summaries/\d+/regenerate$")),
+    (("DELETE",), re.compile(r"^/api/ai-summaries/\d+$")),
 ]
 
 

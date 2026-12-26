@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     cloudinary_cloud_name: str | None = None
     cloudinary_upload_preset: str | None = None
 
+    # Groq (OpenAI-compatible) powers AI summaries + article Q&A.
+    groq_api_key: str | None = None
+    groq_model: str = "llama-3.3-70b-versatile"
+    groq_api_url: str = "https://api.groq.com/openai/v1/chat/completions"
+
     # Testing safety switch: comma-separated email addresses. When set, every
     # newsletter broadcast/digest is redirected to these addresses only.
     broadcast_override_emails: str | None = None

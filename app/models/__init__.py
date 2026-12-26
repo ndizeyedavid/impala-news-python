@@ -10,7 +10,7 @@ from app.models.communications import (
     NewsletterSubscriber,
     Popup,
 )
-from app.models.content import Article, Category, Comment, User
+from app.models.content import Article, ArticleAiSummary, Category, Comment, User
 from app.models.enums import ArticleStatus, AuctionStatus, UserRole
 from app.models.promotions import Ad, Advertisement, Auction, Bid, Media
 
@@ -18,6 +18,7 @@ __all__ = [
     "Ad",
     "Advertisement",
     "Article",
+    "ArticleAiSummary",
     "ArticleStatus",
     "Auction",
     "AuctionStatus",
