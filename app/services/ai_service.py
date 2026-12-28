@@ -111,6 +111,7 @@ async def call_groq(
     json_mode: bool = False,
     max_tokens: int = 1200,
     temperature: float = 0.3,
+    timeout: float = 45.0,
 ) -> str:
     api_key = (settings.groq_api_key or "").strip()
     if not api_key:
@@ -127,7 +128,7 @@ async def call_groq(
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     url = (settings.groq_api_url or "https://api.groq.com/openai/v1/chat/completions").strip()
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=10.0)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=min(10.0, timeout))) as client:
             response = await client.post(url, headers=headers, json=payload)
     except httpx.HTTPError as exc:
         logger.warning("Groq request failed: %s", exc)
@@ -292,8 +293,22 @@ MAX_CHAT_MESSAGE_CHARS = 1500
 MAX_CHAT_ARTICLES = 3
 MAX_CHAT_SOURCES = 5
 MAX_CHAT_ANSWER_CHARS = 12000
+MAX_CHAT_TITLE_CHARS = 80
+CHAT_TITLE_TIMEOUT_SECONDS = 10.0
 ATTACHED_CONTENT_CHARS = 8000
 SUPPORTING_CONTENT_CHARS = 3000
+
+CHAT_TITLE_SYSTEM_PROMPT = """You write short titles for Impala News AI chat sessions that appear in a sidebar.
+Return ONLY valid JSON with this exact shape:
+{
+  "title": "Short title"
+}
+Rules:
+- Write the title in the same language as the user's message. Kinyarwanda questions get Kinyarwanda titles.
+- Summarize the topic in 2 to 6 words, under 48 characters when possible and never more than 80.
+- No quotes around the title, no trailing period, no labels like "Title:" or "Chat".
+- Keep important names and numbers clear. Never use clickbait.
+"""
 
 KEYWORD_STOPWORDS = {
     "kuri",
@@ -433,6 +448,53 @@ def normalize_chat_payload(raw: Any, requested_language: str, source_ids: list[i
     }
 
 
+def _clean_chat_title(value: Any) -> str | None:
+    text = " ".join(str(value or "").split()).strip()
+    text = text.strip("\"'“”‘’ ").strip()
+    text = text.rstrip(" .:;,-").strip()
+    if not text:
+        return None
+    if len(text) > MAX_CHAT_TITLE_CHARS:
+        text = text[:MAX_CHAT_TITLE_CHARS].rstrip(" .:;,-").strip()
+    return text or None
+
+
+def normalize_chat_title(raw: Any) -> str | None:
+    if isinstance(raw, str):
+        try:
+            raw = _extract_json(raw)
+        except AIUnavailableError:
+            return _clean_chat_title(raw)
+    if not isinstance(raw, dict):
+        return None
+    for key in ("title", "chatTitle", "chat_title"):
+        cleaned = _clean_chat_title(raw.get(key))
+        if cleaned:
+            return cleaned
+    return None
+
+
+async def generate_chat_title(question: str) -> str:
+    """Short, concise sidebar title for a conversation, in the question's language."""
+    cleaned = " ".join(str(question or "").split()).strip()[:800]
+    if not cleaned:
+        raise AIUnavailableError("AI returned an empty title.")
+    raw = await call_groq(
+        [
+            {"role": "system", "content": CHAT_TITLE_SYSTEM_PROMPT},
+            {"role": "user", "content": cleaned},
+        ],
+        json_mode=True,
+        max_tokens=60,
+        temperature=0.2,
+        timeout=CHAT_TITLE_TIMEOUT_SECONDS,
+    )
+    title = normalize_chat_title(raw)
+    if not title:
+        raise AIUnavailableError("AI returned an empty title.")
+    return title
+
+
 async def generate_chat_reply(
     sources: list[dict[str, Any]],
     question: str,
@@ -471,6 +533,7 @@ __all__ = [
     "MAX_CHAT_ARTICLES",
     "MAX_CHAT_MESSAGE_CHARS",
     "MAX_CHAT_SOURCES",
+    "MAX_CHAT_TITLE_CHARS",
     "MAX_HISTORY_MESSAGES",
     "MAX_QUESTION_CHARS",
     "answer_question",
@@ -479,10 +542,12 @@ __all__ = [
     "default_model",
     "extract_keywords",
     "generate_chat_reply",
+    "generate_chat_title",
     "generate_summary",
     "html_to_text",
     "make_excerpt",
     "normalize_chat_payload",
+    "normalize_chat_title",
     "normalize_history",
     "normalize_requested_language",
     "normalize_summary_payload",

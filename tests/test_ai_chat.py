@@ -34,10 +34,19 @@ async def _create_article(client, admin_headers, db, *, title: str, content: str
     return created.json()
 
 
-def _install_fake_groq(monkeypatch):
+def _install_fake_groq(monkeypatch, *, title: str = "Inkuru nshya za Impala"):
     calls: list[list[dict[str, str]]] = []
+    title_calls: list[list[dict[str, str]]] = []
+    state = {"title": title, "fail_title": False, "raw_title": None}
 
     async def fake_call_groq(messages, **_kwargs):
+        if messages and "short titles" in str(messages[0].get("content", "")):
+            title_calls.append(messages)
+            if state["fail_title"]:
+                raise ai_service.AIUnavailableError("AI is unavailable right now. Please try again.")
+            if state["raw_title"] is not None:
+                return json.dumps({"title": state["raw_title"]})
+            return json.dumps({"title": state["title"]})
         calls.append(messages)
         source_ids = [int(value) for value in re.findall(r"SOURCE ARTICLE ID: (\d+)", messages[1]["content"])]
         used = source_ids[:1]
@@ -53,7 +62,7 @@ def _install_fake_groq(monkeypatch):
     monkeypatch.setattr(settings, "groq_model", "test-groq-model")
     monkeypatch.setattr(settings, "groq_api_url", "https://groq.test/chat/completions")
     monkeypatch.setattr(ai_service, "call_groq", fake_call_groq)
-    return calls
+    return {"calls": calls, "title_calls": title_calls, "state": state}
 
 
 async def test_ai_article_picker_and_session_validation(client, admin_headers, db):
@@ -114,7 +123,9 @@ async def test_ai_chat_conversation_flow_sources_and_sessions(client, admin_head
         title=f"Beta story {suffix}",
         content=f"<p>Background about {beta_term} for attached context.</p>",
     )
-    calls = _install_fake_groq(monkeypatch)
+    fake = _install_fake_groq(monkeypatch)
+    calls = fake["calls"]
+    title_calls = fake["title_calls"]
     conversation_id: int | None = None
     try:
         first = await client.post(
@@ -125,7 +136,9 @@ async def test_ai_chat_conversation_flow_sources_and_sessions(client, admin_head
         assert first.status_code == 200, first.text
         body = first.json()
         conversation_id = body["conversation"]["id"]
-        assert body["conversation"]["title"].startswith("What happened with")
+        assert body["conversation"]["title"] == "Inkuru nshya za Impala"
+        assert len(title_calls) == 1
+        assert alpha_term in title_calls[0][1]["content"]
         assert body["language"] == "rw"
         assert body["model"] == "test-groq-model"
         assert body["userMessage"]["role"] == "user"
@@ -178,6 +191,8 @@ async def test_ai_chat_conversation_flow_sources_and_sessions(client, admin_head
         assert second_body["assistantMessage"]["references"][0]["articleId"] == article_b["id"]
         assert second_body["userMessage"]["attachedArticles"][0]["articleId"] == article_b["id"]
         assert len(calls) == 2
+        assert len(title_calls) == 1
+        assert second_body["conversation"]["title"] == "Inkuru nshya za Impala"
         second_messages = calls[1]
         assert f"SOURCE ARTICLE ID: {article_b['id']} (PRIMARY ATTACHED)" in second_messages[1]["content"]
         history_roles = [m["role"] for m in second_messages[2:-1]]
@@ -276,6 +291,121 @@ async def test_ai_conversation_handoff_and_unconfigured(client, admin_headers, d
         await db.execute("DELETE FROM articles WHERE id = $1", article["id"])
 
 
+async def test_ai_chat_ai_titles_rename_and_fallback(client, db, monkeypatch):
+    fake = _install_fake_groq(monkeypatch, title="Inkuru nshya za Impala")
+    created_ids: list[int] = []
+    try:
+        first = await client.post(
+            "/api/ai/chat",
+            headers=SESSION_A,
+            json={"message": "Ni izihe nkuru nshya kuri Impala News?"},
+        )
+        assert first.status_code == 200, first.text
+        first_body = first.json()
+        conversation_id = first_body["conversation"]["id"]
+        created_ids.append(conversation_id)
+        assert first_body["conversation"]["title"] == "Inkuru nshya za Impala"
+        assert len(fake["title_calls"]) == 1
+
+        # Manual rename is trimmed, session scoped, validated and keeps list order.
+        renamed = await client.patch(
+            f"/api/ai/conversations/{conversation_id}",
+            headers=SESSION_A,
+            json={"title": "  Inkuru   nshya  "},
+        )
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["conversation"]["title"] == "Inkuru nshya"
+        assert renamed.json()["conversation"]["updatedAt"] == first_body["conversation"]["updatedAt"]
+        assert (
+            await client.patch(
+                f"/api/ai/conversations/{conversation_id}",
+                headers=SESSION_B,
+                json={"title": "Not mine"},
+            )
+        ).status_code == 404
+        assert (
+            await client.patch(
+                f"/api/ai/conversations/{conversation_id}",
+                headers=SESSION_A,
+                json={"title": "   "},
+            )
+        ).status_code == 400
+        assert (
+            await client.patch(
+                f"/api/ai/conversations/{conversation_id}",
+                headers=SESSION_A,
+                json={"title": "x" * 81},
+            )
+        ).status_code == 400
+        loaded = await client.get(f"/api/ai/conversations/{conversation_id}", headers=SESSION_A)
+        assert loaded.json()["conversation"]["title"] == "Inkuru nshya"
+        listed = await client.get("/api/ai/conversations", headers=SESSION_A)
+        assert listed.json()["conversations"][0]["title"] == "Inkuru nshya"
+
+        # Later messages never overwrite a title (AI generated or user edited).
+        follow_up = await client.post(
+            "/api/ai/chat",
+            headers=SESSION_A,
+            json={"conversationId": conversation_id, "message": "Ese hari izindi?"},
+        )
+        assert follow_up.status_code == 200
+        assert follow_up.json()["conversation"]["title"] == "Inkuru nshya"
+        assert len(fake["title_calls"]) == 1
+
+        # AI titles are sanitized: quotes, extra spaces and trailing punctuation removed.
+        fake["state"]["raw_title"] = '  "  Ikiganiro   ku bukungu. "  '
+        second = await client.post(
+            "/api/ai/chat",
+            headers=SESSION_A,
+            json={"message": "Ni iki kigaragara mu bukungu?"},
+        )
+        assert second.status_code == 200
+        assert second.json()["conversation"]["title"] == "Ikiganiro ku bukungu"
+        created_ids.append(second.json()["conversation"]["id"])
+
+        # Fallback: if the AI title fails, the first prompt stands in as before.
+        fake["state"]["fail_title"] = True
+        third = await client.post(
+            "/api/ai/chat",
+            headers=SESSION_A,
+            json={"message": "Ni iki kigaragara mu mikino?"},
+        )
+        assert third.status_code == 200
+        assert third.json()["conversation"]["title"] == "Ni iki kigaragara mu mikino?"
+        created_ids.append(third.json()["conversation"]["id"])
+
+        # Handoff imports also get an AI title, and fall back to the prompt when AI is down.
+        fake["state"]["fail_title"] = False
+        fake["state"]["raw_title"] = None
+        fake["state"]["title"] = "Ikibazo cyo mu kiganiro"
+        handoff = await client.post(
+            "/api/ai/conversations",
+            headers=SESSION_A,
+            json={
+                "messages": [
+                    {"role": "user", "content": "First floating question"},
+                    {"role": "assistant", "content": "Answer"},
+                ]
+            },
+        )
+        assert handoff.status_code == 201
+        assert handoff.json()["conversation"]["title"] == "Ikibazo cyo mu kiganiro"
+        created_ids.append(handoff.json()["conversation"]["id"])
+
+        fake["state"]["fail_title"] = True
+        handoff_fallback = await client.post(
+            "/api/ai/conversations",
+            headers=SESSION_A,
+            json={"messages": [{"role": "user", "content": "Second floating question"}]},
+        )
+        assert handoff_fallback.status_code == 201
+        assert handoff_fallback.json()["conversation"]["title"] == "Second floating question"
+        created_ids.append(handoff_fallback.json()["conversation"]["id"])
+    finally:
+        if created_ids:
+            await db.execute("DELETE FROM ai_conversations WHERE id = ANY($1::int[])", created_ids)
+
+
 async def test_ai_chat_prompt_helpers():
     assert "alpha" in ai_service.extract_keywords("What about alpha and beta?")
     assert ai_service.extract_keywords("kuri iyi nkuru") == []
@@ -292,3 +422,7 @@ async def test_ai_chat_prompt_helpers():
     fallback = ai_service.normalize_chat_payload({"answer": "A", "usedArticleIds": []}, "rw", [9])
     assert fallback["used_article_ids"] == [9]
     assert fallback["output_language"] == "rw"
+    assert ai_service.normalize_chat_title({"title": "  'Quote title'  "}) == "Quote title"
+    assert ai_service.normalize_chat_title("plain title") == "plain title"
+    assert ai_service.normalize_chat_title({"title": "   "}) is None
+    assert ai_service.normalize_chat_title({"title": "y" * 200}) == "y" * 80

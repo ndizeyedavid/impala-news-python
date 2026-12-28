@@ -15,11 +15,17 @@ from app.core.deps import AdminUser, SessionDep
 from app.core.errors import ApiError
 from app.core.http import api_guard, read_json_body
 from app.core.jsutil import js_parse_int, prisma_iso, utcnow
-from app.core.rate_limit import ai_ask_rate_limiter, ai_chat_rate_limiter, ai_summary_rate_limiter
+from app.core.rate_limit import (
+    ai_ask_rate_limiter,
+    ai_chat_rate_limiter,
+    ai_summary_rate_limiter,
+    ai_title_rate_limiter,
+)
 from app.models.content import AiConversation, AiMessage, Article, ArticleAiSummary, Category
 from app.services.ai_service import (
     MAX_CHAT_ARTICLES,
     MAX_CHAT_MESSAGE_CHARS,
+    MAX_CHAT_TITLE_CHARS,
     MAX_QUESTION_CHARS,
     AIUnavailableError,
     answer_question,
@@ -27,6 +33,7 @@ from app.services.ai_service import (
     default_model,
     extract_keywords,
     generate_chat_reply,
+    generate_chat_title,
     generate_summary,
     html_to_text,
     make_excerpt,
@@ -335,6 +342,37 @@ def _serialize_message(msg: AiMessage) -> dict[str, Any]:
     }
 
 
+def _clean_title_input(value: Any) -> str:
+    return " ".join(str(value or "").split()).strip()
+
+
+def _title_from_message(message: str) -> str:
+    return _clean_title_input(message)[:MAX_CHAT_TITLE_CHARS].strip() or "Ikiganiro gishya"
+
+
+def _start_title_task(request: Request, question: str) -> asyncio.Task[str] | None:
+    """Kick off an AI title in the background; None means fall back to the prompt."""
+    if not _clean_title_input(question):
+        return None
+    if not ai_title_rate_limiter.allowed(request):
+        return None
+    return asyncio.create_task(generate_chat_title(question))
+
+
+async def _collect_title(task: asyncio.Task[str] | None, wait_seconds: float = 4.0) -> str | None:
+    if task is None:
+        return None
+    try:
+        return await asyncio.wait_for(task, timeout=wait_seconds)
+    except (TimeoutError, AIUnavailableError):
+        return None
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    except Exception:  # noqa: BLE001 - title generation is best-effort
+        return None
+
+
 def _normalize_handoff_messages(raw: Any) -> list[dict[str, str]]:
     if not isinstance(raw, list):
         return []
@@ -470,10 +508,15 @@ async def create_ai_conversation(request: Request, session: SessionDep) -> Any:
         sid = _session_id(request)
         raw_messages = body.get("messages")
         handoff = _normalize_handoff_messages(raw_messages) if raw_messages is not None else []
-        title = str(body.get("title") or "").strip()[:100]
+        title = _clean_title_input(body.get("title"))[:MAX_CHAT_TITLE_CHARS].strip()
         if not title:
             first_user = next((item["content"] for item in handoff if item["role"] == "user"), "")
-            title = " ".join(first_user.split())[:80] or "Ikiganiro gishya"
+            if first_user:
+                title = (await _collect_title(_start_title_task(request, first_user))) or _title_from_message(
+                    first_user
+                )
+            else:
+                title = "Ikiganiro gishya"
         now = utcnow()
         conv = AiConversation(session_id=sid, title=title, created_at=now, updated_at=now)
         session.add(conv)
@@ -517,6 +560,25 @@ async def get_ai_conversation(conversation_id: str, request: Request, session: S
             "conversation": _serialize_conversation(conv),
             "messages": [_serialize_message(msg) for msg in messages],
         }
+
+
+@chat_router.patch("/conversations/{conversation_id}", summary="Rename an AI conversation")
+async def rename_ai_conversation(conversation_id: str, request: Request, session: SessionDep) -> Any:
+    body = await read_json_body(request)
+    async with api_guard({"success": False, "message": "Server error"}):
+        sid = _session_id(request)
+        cid = _parse_id(conversation_id, "Invalid conversation ID")
+        conv = await _owned_conversation(session, cid, sid)
+        title = _clean_title_input(body.get("title"))
+        if not title:
+            raise ApiError(400, {"success": False, "message": "Title is required"})
+        if len(title) > MAX_CHAT_TITLE_CHARS:
+            raise ApiError(400, {"success": False, "message": "Title is too long"})
+        conv.title = title
+        session.add(conv)
+        await session.flush()
+        await session.commit()
+        return {"success": True, "conversation": _serialize_conversation(conv)}
 
 
 @chat_router.delete("/conversations/{conversation_id}", summary="Delete an AI conversation")
@@ -614,9 +676,18 @@ async def chat_with_ai(request: Request, session: SessionDep) -> Any:
                     "message": "Too many AI questions. Please try again in a few minutes.",
                 },
             )
+        title_task = _start_title_task(request, message) if existing_conv is None else None
         try:
             result = await generate_chat_reply(sources, message, language, history)
         except AIUnavailableError as exc:
+            if title_task is not None:
+                title_task.cancel()
+                try:
+                    await title_task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:  # noqa: BLE001 - discard the best-effort title task
+                    pass
             raise ApiError(503, {"success": False, "message": str(exc)}) from None
 
         source_by_id = {source["id"]: source for source in sources}
@@ -629,9 +700,10 @@ async def chat_with_ai(request: Request, session: SessionDep) -> Any:
 
         now = utcnow()
         if existing_conv is None:
+            generated_title = await _collect_title(title_task)
             conv = AiConversation(
                 session_id=sid,
-                title=" ".join(message.split())[:80] or "Ikiganiro gishya",
+                title=generated_title or _title_from_message(message),
                 created_at=now,
                 updated_at=now,
             )
@@ -640,7 +712,7 @@ async def chat_with_ai(request: Request, session: SessionDep) -> Any:
         else:
             conv = await _owned_conversation(session, existing_conv.id, sid)
             if not conv.title or conv.title == "Ikiganiro gishya":
-                conv.title = " ".join(message.split())[:80] or conv.title
+                conv.title = _title_from_message(message)
             conv.updated_at = now
 
         user_msg = AiMessage(
