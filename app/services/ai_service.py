@@ -373,6 +373,7 @@ Return ONLY valid JSON with this exact shape:
 Rules:
 - Answer in the requested output language. If requested language is "auto", answer in the language of the question or the attached article; Kinyarwanda is the most common default.
 - usedArticleIds must contain only internal article IDs from the SOURCES that you actually used. Use at least one source ID whenever sources are provided and relevant.
+- Connect the reader to the articles: whenever you mention a source or a fact from it, link to that article inline with Markdown using its exact Slug, for example [izina ry'inkuru](/article/slug-yinkuru). Only use slugs listed in SOURCES and never invent URLs. Place links naturally inside sentences or bullet points, not as a separate list and never around a whole paragraph. Include at least one inline source link when sources are provided.
 - Make answers clear and well structured: short paragraphs, bullet points, bold key ideas or tables when helpful.
 """
 
@@ -462,6 +463,34 @@ def _clean_chat_title(value: Any) -> str | None:
     return text or None
 
 
+_MARKDOWN_LINK_RE = re.compile(r"\[([^\]\n]+)\]\(([^()\s]+)\)")
+_ARTICLE_LINK_RE = re.compile(
+    r"^(?:https?://(?:www\.)?impala[^/\s]*)?/article/([A-Za-z0-9_-]+)/?(?:[?#].*)?$",
+    re.IGNORECASE,
+)
+
+
+def normalize_chat_links(answer: str, sources: list[dict[str, Any]]) -> str:
+    """Keep inline source links working; unwrap links to unknown articles."""
+    valid_slugs = {
+        str(source.get("slug") or "").strip() for source in sources if str(source.get("slug") or "").strip()
+    }
+    if not valid_slugs:
+        return answer
+
+    def replace_link(match: re.Match[str]) -> str:
+        label, url = match.group(1), match.group(2).strip()
+        article = _ARTICLE_LINK_RE.match(url)
+        if not article:
+            return match.group(0)
+        slug = article.group(1)
+        if slug in valid_slugs:
+            return f"[{label}](/article/{slug})"
+        return label
+
+    return _MARKDOWN_LINK_RE.sub(replace_link, answer)
+
+
 def normalize_chat_title(raw: Any) -> str | None:
     if isinstance(raw, str):
         try:
@@ -526,6 +555,7 @@ async def generate_chat_reply(
     payload = normalize_chat_payload(
         _extract_json(raw), requested_language, [int(source["id"]) for source in sources]
     )
+    payload["answer"] = normalize_chat_links(payload["answer"], sources)
     payload["model"] = default_model()
     return payload
 
@@ -550,6 +580,7 @@ __all__ = [
     "generate_summary",
     "html_to_text",
     "make_excerpt",
+    "normalize_chat_links",
     "normalize_chat_payload",
     "normalize_chat_title",
     "normalize_history",

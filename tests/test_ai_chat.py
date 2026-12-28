@@ -426,3 +426,11 @@ async def test_ai_chat_prompt_helpers():
     assert ai_service.normalize_chat_title("plain title") == "plain title"
     assert ai_service.normalize_chat_title({"title": "   "}) is None
     assert ai_service.normalize_chat_title({"title": "y" * 200}) == "y" * 80
+    assert (
+        ai_service.normalize_chat_links(
+            "Soma [Alpha](/article/alpha) na [Beta](https://www.impalanews.com/article/beta) "
+            "na [Ghost](/article/missing) na [BBC](https://example.com/article/x)",
+            [{"slug": "alpha"}, {"slug": "beta"}],
+        )
+        == "Soma [Alpha](/article/alpha) na [Beta](/article/beta) na Ghost na [BBC](https://example.com/article/x)"
+    )
