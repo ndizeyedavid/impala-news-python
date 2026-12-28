@@ -112,6 +112,7 @@ async def call_groq(
     max_tokens: int = 1200,
     temperature: float = 0.3,
     timeout: float = 45.0,
+    reasoning_effort: str | None = None,
 ) -> str:
     api_key = (settings.groq_api_key or "").strip()
     if not api_key:
@@ -125,6 +126,8 @@ async def call_groq(
     }
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
+    if reasoning_effort:
+        payload["reasoning_effort"] = reasoning_effort
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     url = (settings.groq_api_url or "https://api.groq.com/openai/v1/chat/completions").strip()
     try:
@@ -485,9 +488,10 @@ async def generate_chat_title(question: str) -> str:
             {"role": "user", "content": cleaned},
         ],
         json_mode=True,
-        max_tokens=60,
+        max_tokens=300,
         temperature=0.2,
         timeout=CHAT_TITLE_TIMEOUT_SECONDS,
+        reasoning_effort="low",
     )
     title = normalize_chat_title(raw)
     if not title:
