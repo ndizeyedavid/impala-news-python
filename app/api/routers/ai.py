@@ -42,6 +42,7 @@ from app.services.ai_service import (
     normalize_history,
     normalize_requested_language,
 )
+from app.services.ai_usage import get_ai_analytics
 
 logger = logging.getLogger("impala.ai")
 
@@ -461,6 +462,21 @@ async def _retrieve_chat_articles(
     if not rows and fallback_latest:
         rows = list((await session.execute(query.order_by(Article.published_at.desc()).limit(limit))).all())
     return rows
+
+
+@chat_router.get("/analytics", summary="AI usage and observability analytics (admin)")
+async def ai_analytics(request: Request, _admin: AdminUser, session: SessionDep) -> Any:
+    async with api_guard({"success": False, "message": "Server error"}):
+        verbose = str(request.query_params.get("verbose") or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        return await get_ai_analytics(
+            session,
+            range_key=request.query_params.get("range") or "7d",
+            verbose=verbose,
+        )
 
 
 @chat_router.get("/articles", summary="Search published articles for attachment")

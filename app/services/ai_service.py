@@ -7,11 +7,13 @@ import html
 import json
 import logging
 import re
+import time
 from typing import Any
 
 import httpx
 
 from app.core.config import settings
+from app.services.ai_usage import log_ai_usage_event, resolve_ai_model
 
 logger = logging.getLogger("impala.ai")
 
@@ -122,6 +124,46 @@ Keep answers clear, concise and helpful (a few short paragraphs or bullet points
 """
 
 
+def _prompt_chars(messages: Any) -> int:
+    if not isinstance(messages, list):
+        return 0
+    return sum(len(str(message.get("content") or "")) for message in messages if isinstance(message, dict))
+
+
+def _extract_usage(data: Any, prompt_chars: int, completion_chars: int) -> dict[str, Any]:
+    usage = data.get("usage") if isinstance(data, dict) else None
+    try:
+        prompt = int(usage["prompt_tokens"])
+        completion = int(usage["completion_tokens"])
+        total = int(usage["total_tokens"])
+        reported = True
+    except (TypeError, KeyError, ValueError):
+        reported = False
+        prompt = completion = total = 0
+    if reported:
+        return {
+            "promptTokens": max(0, prompt),
+            "completionTokens": max(0, completion),
+            "totalTokens": max(0, total),
+            "tokensEstimated": False,
+        }
+    prompt_estimate = max(1, (prompt_chars + 3) // 4)
+    completion_estimate = max(1, (completion_chars + 3) // 4) if completion_chars > 0 else 0
+    return {
+        "promptTokens": prompt_estimate,
+        "completionTokens": completion_estimate,
+        "totalTokens": prompt_estimate + completion_estimate,
+        "tokensEstimated": True,
+    }
+
+
+async def _safe_log_usage(event: dict[str, Any]) -> None:
+    try:
+        await log_ai_usage_event(event)
+    except Exception as exc:  # noqa: BLE001 - telemetry must never break AI responses
+        logger.warning("AI usage log failed: %s", exc)
+
+
 async def call_groq(
     messages: list[dict[str, str]],
     *,
@@ -130,7 +172,34 @@ async def call_groq(
     temperature: float = 0.3,
     timeout: float = 45.0,
     reasoning_effort: str | None = None,
+    operation: str = "unknown",
+    metadata: dict[str, Any] | None = None,
 ) -> str:
+    started = time.perf_counter()
+    prompt_chars = _prompt_chars(messages)
+    message_count = len(messages) if isinstance(messages, list) else 0
+    log_metadata = {
+        "maxTokens": max_tokens,
+        "temperature": temperature,
+        "jsonMode": json_mode,
+        "reasoningEffort": reasoning_effort,
+        **(metadata if isinstance(metadata, dict) else {}),
+    }
+
+    async def record(fields: dict[str, Any]) -> None:
+        await _safe_log_usage(
+            {
+                "provider": "groq",
+                "model": resolve_ai_model(),
+                "operation": operation,
+                "promptChars": prompt_chars,
+                "messageCount": message_count,
+                "latencyMs": int((time.perf_counter() - started) * 1000),
+                "metadata": log_metadata,
+                **fields,
+            }
+        )
+
     api_key = (settings.groq_api_key or "").strip()
     if not api_key:
         raise AIUnavailableError("AI is not configured yet.")
@@ -152,25 +221,59 @@ async def call_groq(
             response = await client.post(url, headers=headers, json=payload)
     except httpx.HTTPError as exc:
         logger.warning("Groq request failed: %s", exc)
+        await record({"status": "error", "errorType": "network", "errorMessage": str(exc)})
         raise AIUnavailableError("AI is unavailable right now. Please try again.") from exc
 
     if response.status_code < 200 or response.status_code >= 300:
         logger.warning("Groq returned %s: %s", response.status_code, response.text[:300])
+        base = {
+            "httpStatus": response.status_code,
+            "errorMessage": response.text[:300],
+        }
         if response.status_code in (401, 403):
+            await record({**base, "status": "error", "errorType": "auth"})
             raise AIUnavailableError("AI is not configured correctly.")
         if response.status_code == 429:
+            await record({**base, "status": "rate_limited", "errorType": "rate_limit"})
             raise AIRateLimitError(_rate_limit_message(response.headers.get("retry-after")))
+        await record({**base, "status": "error", "errorType": "upstream"})
         raise AIUnavailableError("AI is unavailable right now. Please try again.")
 
     try:
         data = response.json()
         content = data["choices"][0]["message"]["content"]
+        text = str(content or "").strip()
+        if not text:
+            raise ValueError("empty content")
     except Exception as exc:  # noqa: BLE001
         logger.warning("Invalid Groq response: %s", exc)
+        await record(
+            {
+                "status": "error",
+                "httpStatus": response.status_code,
+                "errorType": "invalid_response",
+                "errorMessage": str(exc),
+            }
+        )
+        if isinstance(exc, ValueError) and str(exc) == "empty content":
+            raise AIUnavailableError("AI returned an empty response. Please try again.") from exc
         raise AIUnavailableError("AI returned an unexpected response. Please try again.") from exc
-    text = str(content or "").strip()
-    if not text:
-        raise AIUnavailableError("AI returned an empty response. Please try again.")
+
+    finish_reason = None
+    try:
+        finish_reason = data["choices"][0].get("finish_reason")
+    except Exception:  # noqa: BLE001
+        finish_reason = None
+    tokens = _extract_usage(data, prompt_chars, len(text))
+    await record(
+        {
+            "status": "success",
+            "httpStatus": response.status_code,
+            "completionChars": len(text),
+            "finishReason": finish_reason,
+            **tokens,
+        }
+    )
     return text
 
 
@@ -260,6 +363,7 @@ async def generate_summary(
         json_mode=True,
         max_tokens=1200,
         temperature=0.2,
+        operation="summary",
     )
     payload = normalize_summary_payload(_extract_json(raw), requested_language)
     payload["model"] = default_model()
@@ -304,7 +408,13 @@ async def answer_question(
         *history[-MAX_HISTORY_MESSAGES:],
         {"role": "user", "content": question},
     ]
-    raw = await call_groq(messages, json_mode=False, max_tokens=1200, temperature=0.4)
+    raw = await call_groq(
+        messages,
+        json_mode=False,
+        max_tokens=1200,
+        temperature=0.4,
+        operation="article_ask",
+    )
     answer = str(raw or "").strip()
     if not answer:
         raise AIUnavailableError("AI returned an empty response. Please try again.")
@@ -595,6 +705,7 @@ async def generate_chat_title(question: str) -> str:
         temperature=0.2,
         timeout=CHAT_TITLE_TIMEOUT_SECONDS,
         reasoning_effort="low",
+        operation="title",
     )
     title = normalize_chat_title(raw)
     if not title:
@@ -625,7 +736,7 @@ async def generate_chat_reply(
         *history[-MAX_HISTORY_MESSAGES:],
         {"role": "user", "content": question},
     ]
-    raw = await call_groq(messages, json_mode=True, max_tokens=1800, temperature=0.3)
+    raw = await call_groq(messages, json_mode=True, max_tokens=1800, temperature=0.3, operation="chat")
     payload = normalize_chat_payload(
         _extract_json(raw), requested_language, [int(source["id"]) for source in sources]
     )
