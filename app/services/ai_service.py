@@ -491,7 +491,7 @@ def _clean_chat_title(value: Any) -> str | None:
 
 
 _MARKDOWN_LINK_RE = re.compile(r"(?<!!)\[([^\]\n]+)\]\(([^()\s]+)\)")
-_MARKDOWN_IMAGE_RE = re.compile(r"!\[([^\]\n]*)\]\(([^()\s]+)\)")
+_MARKDOWN_IMAGE_RE = re.compile(r"!\[([^\]\n]*)\]\s*\(([^()\s]+)\)")
 _IMG_SRC_RE = re.compile(r"<img[^>]+src=[\"']([^\"']+)[\"']", re.IGNORECASE)
 MAX_SOURCE_IMAGES = 4
 _ARTICLE_LINK_RE = re.compile(

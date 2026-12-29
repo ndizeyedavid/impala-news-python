@@ -486,6 +486,14 @@ async def test_ai_chat_prompt_helpers():
         )
         == "Icyifuzo:\n\n![Ikintu](/uploads/a.png)\n\nGhost"
     )
+    # Models sometimes insert a space between ] and (; repair it for allowed images.
+    assert (
+        ai_service.normalize_chat_images(
+            "![Ifoto y'inkuru] (/uploads/a.png)",
+            [{"images": ["/uploads/a.png"]}],
+        )
+        == "![Ifoto y'inkuru](/uploads/a.png)"
+    )
     assert ai_service.normalize_chat_images("![Ghost](https://evil.example/x.jpg)", []) == "Ghost"
     assert (
         ai_service.normalize_chat_links(
