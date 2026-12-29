@@ -37,7 +37,13 @@ async def _create_article(client, admin_headers, db, *, title: str, content: str
 def _install_fake_groq(monkeypatch, *, title: str = "Inkuru nshya za Impala"):
     calls: list[list[dict[str, str]]] = []
     title_calls: list[list[dict[str, str]]] = []
-    state = {"title": title, "fail_title": False, "raw_title": None, "rate_limit": False}
+    state = {
+        "title": title,
+        "fail_title": False,
+        "raw_title": None,
+        "rate_limit": False,
+        "no_sources": False,
+    }
 
     async def fake_call_groq(messages, **_kwargs):
         if messages and "short titles" in str(messages[0].get("content", "")):
@@ -53,7 +59,7 @@ def _install_fake_groq(monkeypatch, *, title: str = "Inkuru nshya za Impala"):
                 "AI is rate limited right now. Please try again in about 2 minutes."
             )
         source_ids = [int(value) for value in re.findall(r"SOURCE ARTICLE ID: (\d+)", messages[1]["content"])]
-        used = source_ids[:1]
+        used = [] if state["no_sources"] else source_ids[:1]
         return json.dumps(
             {
                 "answer": "**Ingingo nyamukuru**\n\n- Icya mbere\n- Icya kabili",
@@ -446,6 +452,29 @@ async def test_ai_chat_upstream_rate_limit_maps_to_429(client, db, monkeypatch):
             await db.execute("DELETE FROM ai_conversations WHERE id = ANY($1::int[])", created_ids)
 
 
+async def test_ai_chat_casual_answer_has_no_references(client, db, monkeypatch):
+    fake = _install_fake_groq(monkeypatch)
+    fake["state"]["no_sources"] = True
+    conversation_id: int | None = None
+    try:
+        res = await client.post(
+            "/api/ai/chat",
+            headers=SESSION_A,
+            json={"message": "Muraho, amakuru?"},
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        conversation_id = body["conversation"]["id"]
+        assert body["assistantMessage"]["references"] == []
+        assert body["assistantMessage"]["content"].startswith("**Ingingo nyamukuru**")
+
+        loaded = await client.get(f"/api/ai/conversations/{conversation_id}", headers=SESSION_A)
+        assert loaded.json()["messages"][-1]["references"] == []
+    finally:
+        if conversation_id is not None:
+            await db.execute("DELETE FROM ai_conversations WHERE id = $1", conversation_id)
+
+
 async def test_ai_chat_prompt_helpers():
     assert "alpha" in ai_service.extract_keywords("What about alpha and beta?")
     assert ai_service.extract_keywords("kuri iyi nkuru") == []
@@ -460,7 +489,7 @@ async def test_ai_chat_prompt_helpers():
         "used_article_ids": [5, 6],
     }
     fallback = ai_service.normalize_chat_payload({"answer": "A", "usedArticleIds": []}, "rw", [9])
-    assert fallback["used_article_ids"] == [9]
+    assert fallback["used_article_ids"] == []
     assert fallback["output_language"] == "rw"
     assert ai_service.normalize_chat_title({"title": "  'Quote title'  "}) == "Quote title"
     assert ai_service.normalize_chat_title("plain title") == "plain title"
