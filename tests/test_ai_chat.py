@@ -37,7 +37,7 @@ async def _create_article(client, admin_headers, db, *, title: str, content: str
 def _install_fake_groq(monkeypatch, *, title: str = "Inkuru nshya za Impala"):
     calls: list[list[dict[str, str]]] = []
     title_calls: list[list[dict[str, str]]] = []
-    state = {"title": title, "fail_title": False, "raw_title": None}
+    state = {"title": title, "fail_title": False, "raw_title": None, "rate_limit": False}
 
     async def fake_call_groq(messages, **_kwargs):
         if messages and "short titles" in str(messages[0].get("content", "")):
@@ -48,6 +48,10 @@ def _install_fake_groq(monkeypatch, *, title: str = "Inkuru nshya za Impala"):
                 return json.dumps({"title": state["raw_title"]})
             return json.dumps({"title": state["title"]})
         calls.append(messages)
+        if state["rate_limit"]:
+            raise ai_service.AIRateLimitError(
+                "AI is rate limited right now. Please try again in about 2 minutes."
+            )
         source_ids = [int(value) for value in re.findall(r"SOURCE ARTICLE ID: (\d+)", messages[1]["content"])]
         used = source_ids[:1]
         return json.dumps(
@@ -406,6 +410,42 @@ async def test_ai_chat_ai_titles_rename_and_fallback(client, db, monkeypatch):
             await db.execute("DELETE FROM ai_conversations WHERE id = ANY($1::int[])", created_ids)
 
 
+async def test_ai_chat_upstream_rate_limit_maps_to_429(client, db, monkeypatch):
+    fake = _install_fake_groq(monkeypatch)
+    fake["state"]["rate_limit"] = True
+    created_ids: list[int] = []
+    try:
+        res = await client.post(
+            "/api/ai/chat",
+            headers=SESSION_A,
+            json={"message": "Ni iyihe nkuru nshya?"},
+        )
+        assert res.status_code == 429, res.text
+        body = res.json()
+        assert body["success"] is False
+        assert "rate limited" in body["message"]
+        assert "2 minutes" in body["message"]
+
+        # Upstream 429 on an existing conversation keeps the same mapping.
+        created = await db.fetchrow(
+            "INSERT INTO ai_conversations (session_id, title) VALUES ($1, $2) RETURNING id",
+            "session-test-123456",
+            "Existing chat",
+        )
+        conversation_id = int(created["id"])
+        created_ids.append(conversation_id)
+        follow_up = await client.post(
+            "/api/ai/chat",
+            headers=SESSION_A,
+            json={"conversationId": conversation_id, "message": "Ese hari izindi?"},
+        )
+        assert follow_up.status_code == 429
+        assert "rate limited" in follow_up.json()["message"]
+    finally:
+        if created_ids:
+            await db.execute("DELETE FROM ai_conversations WHERE id = ANY($1::int[])", created_ids)
+
+
 async def test_ai_chat_prompt_helpers():
     assert "alpha" in ai_service.extract_keywords("What about alpha and beta?")
     assert ai_service.extract_keywords("kuri iyi nkuru") == []
@@ -433,4 +473,24 @@ async def test_ai_chat_prompt_helpers():
             [{"slug": "alpha"}, {"slug": "beta"}],
         )
         == "Soma [Alpha](/article/alpha) na [Beta](/article/beta) na Ghost na [BBC](https://example.com/article/x)"
+    )
+    assert ai_service.extract_image_urls(
+        "https://cdn.example.com/cover.jpg",
+        "<p><img src=\"/uploads/a.png\"><img src='https://cdn.example.com/b.jpg'>"
+        '<img src="data:image/png;base64,xx"><img src="/uploads/a.png"></p>',
+    ) == ["https://cdn.example.com/cover.jpg", "/uploads/a.png", "https://cdn.example.com/b.jpg"]
+    assert (
+        ai_service.normalize_chat_images(
+            "Icyifuzo:\n\n![Ikintu](/uploads/a.png)\n\n![Ghost](https://evil.example/x.jpg)",
+            [{"images": ["/uploads/a.png"]}],
+        )
+        == "Icyifuzo:\n\n![Ikintu](/uploads/a.png)\n\nGhost"
+    )
+    assert ai_service.normalize_chat_images("![Ghost](https://evil.example/x.jpg)", []) == "Ghost"
+    assert (
+        ai_service.normalize_chat_links(
+            "![Ifoto y'inkuru](/uploads/a.png) na [Alpha](/article/alpha)",
+            [{"slug": "alpha"}],
+        )
+        == "![Ifoto y'inkuru](/uploads/a.png) na [Alpha](/article/alpha)"
     )

@@ -32,6 +32,23 @@ class AIUnavailableError(Exception):
     """Raised when Groq is not configured or a request fails."""
 
 
+class AIRateLimitError(Exception):
+    """Raised when the upstream AI provider answers HTTP 429 (quota or rate limit)."""
+
+
+def _rate_limit_message(retry_after: str | None) -> str:
+    seconds = 0
+    try:
+        seconds = int(float(str(retry_after or "").strip()))
+    except (TypeError, ValueError):
+        seconds = 0
+    if seconds > 0:
+        minutes = max(1, (seconds + 59) // 60)
+        unit = "minute" if minutes == 1 else "minutes"
+        return f"AI is rate limited right now. Please try again in about {minutes} {unit}."
+    return "AI is rate limited right now. Please try again in a few minutes."
+
+
 def default_model() -> str:
     return (settings.groq_model or DEFAULT_GROQ_MODEL).strip()
 
@@ -141,6 +158,8 @@ async def call_groq(
         logger.warning("Groq returned %s: %s", response.status_code, response.text[:300])
         if response.status_code in (401, 403):
             raise AIUnavailableError("AI is not configured correctly.")
+        if response.status_code == 429:
+            raise AIRateLimitError(_rate_limit_message(response.headers.get("retry-after")))
         raise AIUnavailableError("AI is unavailable right now. Please try again.")
 
     try:
@@ -374,6 +393,8 @@ Rules:
 - Answer in the requested output language. If requested language is "auto", answer in the language of the question or the attached article; Kinyarwanda is the most common default.
 - usedArticleIds must contain only internal article IDs from the SOURCES that you actually used. Use at least one source ID whenever sources are provided and relevant.
 - Connect the reader to the articles: whenever you mention a source or a fact from it, link to that article inline with Markdown using its exact Slug, for example [izina ry'inkuru](/article/slug-yinkuru). Only use slugs listed in SOURCES and never invent URLs. Place links naturally inside sentences or bullet points, not as a separate list and never around a whole paragraph. Include at least one inline source link when sources are provided.
+- Bring articles to life with images: when a relevant source lists an image under "Images" and a picture truly helps the point, embed ONE image (rarely two) in the middle of the answer, between paragraphs or bullets near what it illustrates, with Markdown image syntax like ![short caption in the output language](exact image URL). Copy the URL exactly from that source's Images list and never invent or alter image URLs. Use the article context for the caption. Do not start or end the answer with an image, and skip images when they do not add value.
+- Quote the articles when their wording matters: when a source contains a striking phrase, statement, or quote, reproduce it verbatim inside quotation marks or as a Markdown blockquote, kept short (one or two sentences), and attribute it to the article by name. Keep the quote in the article's original wording; you may add a brief translation in parentheses when the output language differs. Never invent or paraphrase quotes as if they were direct quotes.
 - Make answers clear and well structured: short paragraphs, bullet points, bold key ideas or tables when helpful.
 """
 
@@ -409,12 +430,18 @@ def _source_block(source: dict[str, Any]) -> str:
         content = content[:limit].rstrip() + "..."
     excerpt = _clean_text(source.get("excerpt"), 320)
     category = _clean_text(source.get("category"), 80) or "News"
+    images = [str(url).strip() for url in (source.get("images") or []) if str(url).strip()]
+    images_block = (
+        "\nImages (exact URLs you may embed in Markdown):\n" + "\n".join(f"- {url}" for url in images)
+        if images
+        else ""
+    )
     return (
         f"=== SOURCE ARTICLE ID: {source.get('id')} ({label}) ===\n"
         f"Title: {_clean_text(source.get('title'), 300)}\n"
         f"Category: {category}\n"
         f"Slug: {source.get('slug') or ''}\n"
-        f"Excerpt: {excerpt}\n"
+        f"Excerpt: {excerpt}{images_block}\n"
         f"Content:\n{content}"
     )
 
@@ -463,7 +490,10 @@ def _clean_chat_title(value: Any) -> str | None:
     return text or None
 
 
-_MARKDOWN_LINK_RE = re.compile(r"\[([^\]\n]+)\]\(([^()\s]+)\)")
+_MARKDOWN_LINK_RE = re.compile(r"(?<!!)\[([^\]\n]+)\]\(([^()\s]+)\)")
+_MARKDOWN_IMAGE_RE = re.compile(r"!\[([^\]\n]*)\]\(([^()\s]+)\)")
+_IMG_SRC_RE = re.compile(r"<img[^>]+src=[\"']([^\"']+)[\"']", re.IGNORECASE)
+MAX_SOURCE_IMAGES = 4
 _ARTICLE_LINK_RE = re.compile(
     r"^(?:https?://(?:www\.)?impala[^/\s]*)?/article/([A-Za-z0-9_-]+)/?(?:[?#].*)?$",
     re.IGNORECASE,
@@ -489,6 +519,52 @@ def normalize_chat_links(answer: str, sources: list[dict[str, Any]]) -> str:
         return label
 
     return _MARKDOWN_LINK_RE.sub(replace_link, answer)
+
+
+def extract_image_urls(cover_url: Any, content_html: Any) -> list[str]:
+    """Cover image plus inline article images, deduped and capped for the prompt."""
+    urls: list[str] = []
+    for raw in [cover_url, *(_IMG_SRC_RE.findall(str(content_html or "")))]:
+        url = str(raw or "").strip()
+        if not url or url.startswith("data:"):
+            continue
+        if url.startswith("//"):
+            url = "https:" + url
+        if not (url.startswith("http://") or url.startswith("https://") or url.startswith("/")):
+            continue
+        if url not in urls:
+            urls.append(url)
+        if len(urls) >= MAX_SOURCE_IMAGES:
+            break
+    return urls
+
+
+def _image_key(url: str) -> str:
+    value = str(url or "").strip()
+    if value.startswith("/") and not value.startswith("//"):
+        return value
+    match = re.match(r"^https?://[^/]+(/uploads/.+)$", value, re.IGNORECASE)
+    return match.group(1) if match else value
+
+
+def normalize_chat_images(answer: str, sources: list[dict[str, Any]]) -> str:
+    """Only images that belong to the SOURCES survive; invented images become caption text."""
+    allowed: dict[str, str] = {}
+    for source in sources:
+        for raw_url in source.get("images") or []:
+            url = str(raw_url or "").strip()
+            key = _image_key(url)
+            if key:
+                allowed.setdefault(key, url)
+
+    def replace_image(match: re.Match[str]) -> str:
+        alt, raw_url = match.group(1), match.group(2).strip()
+        canonical = allowed.get(_image_key(raw_url))
+        if canonical:
+            return f"![{alt}]({canonical})"
+        return alt.strip()
+
+    return _MARKDOWN_IMAGE_RE.sub(replace_image, answer)
 
 
 def normalize_chat_title(raw: Any) -> str | None:
@@ -555,12 +631,13 @@ async def generate_chat_reply(
     payload = normalize_chat_payload(
         _extract_json(raw), requested_language, [int(source["id"]) for source in sources]
     )
-    payload["answer"] = normalize_chat_links(payload["answer"], sources)
+    payload["answer"] = normalize_chat_links(normalize_chat_images(payload["answer"], sources), sources)
     payload["model"] = default_model()
     return payload
 
 
 __all__ = [
+    "AIRateLimitError",
     "AIUnavailableError",
     "ALLOWED_LANGUAGES",
     "LANGUAGE_NAMES",
@@ -570,16 +647,19 @@ __all__ = [
     "MAX_CHAT_TITLE_CHARS",
     "MAX_HISTORY_MESSAGES",
     "MAX_QUESTION_CHARS",
+    "MAX_SOURCE_IMAGES",
     "answer_question",
     "article_content_hash",
     "call_groq",
     "default_model",
+    "extract_image_urls",
     "extract_keywords",
     "generate_chat_reply",
     "generate_chat_title",
     "generate_summary",
     "html_to_text",
     "make_excerpt",
+    "normalize_chat_images",
     "normalize_chat_links",
     "normalize_chat_payload",
     "normalize_chat_title",

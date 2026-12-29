@@ -27,10 +27,12 @@ from app.services.ai_service import (
     MAX_CHAT_MESSAGE_CHARS,
     MAX_CHAT_TITLE_CHARS,
     MAX_QUESTION_CHARS,
+    AIRateLimitError,
     AIUnavailableError,
     answer_question,
     article_content_hash,
     default_model,
+    extract_image_urls,
     extract_keywords,
     generate_chat_reply,
     generate_chat_title,
@@ -206,6 +208,8 @@ async def ask_about_article(article_id: str, request: Request, session: SessionD
             )
         try:
             result = await answer_question(article, category_name, question, language, history)
+        except AIRateLimitError as exc:
+            raise ApiError(429, {"success": False, "message": str(exc)}) from None
         except AIUnavailableError as exc:
             raise ApiError(503, {"success": False, "message": str(exc)}) from None
         return {
@@ -247,6 +251,8 @@ async def regenerate_ai_summary(
         digest = article_content_hash(article.title, article.content)
         try:
             payload = await generate_summary(article, category_name, language)
+        except AIRateLimitError as exc:
+            raise ApiError(429, {"success": False, "message": str(exc)}) from None
         except AIUnavailableError as exc:
             raise ApiError(503, {"success": False, "message": str(exc)}) from None
         row = await _upsert_summary(session, article, language, digest, payload)
@@ -307,6 +313,7 @@ def _source_item(article: Article, category_name: str | None, *, attached: bool)
         "excerpt": excerpt,
         "content": html_to_text(article.content or ""),
         "imageUrl": article.image_url,
+        "images": extract_image_urls(article.image_url, article.content or ""),
         "category": category_name,
         "attached": attached,
     }
@@ -679,7 +686,7 @@ async def chat_with_ai(request: Request, session: SessionDep) -> Any:
         title_task = _start_title_task(request, message) if existing_conv is None else None
         try:
             result = await generate_chat_reply(sources, message, language, history)
-        except AIUnavailableError as exc:
+        except (AIRateLimitError, AIUnavailableError) as exc:
             if title_task is not None:
                 title_task.cancel()
                 try:
@@ -688,7 +695,8 @@ async def chat_with_ai(request: Request, session: SessionDep) -> Any:
                     pass
                 except Exception:  # noqa: BLE001 - discard the best-effort title task
                     pass
-            raise ApiError(503, {"success": False, "message": str(exc)}) from None
+            status = 429 if isinstance(exc, AIRateLimitError) else 503
+            raise ApiError(status, {"success": False, "message": str(exc)}) from None
 
         source_by_id = {source["id"]: source for source in sources}
         references = [
