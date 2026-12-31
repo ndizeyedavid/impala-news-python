@@ -1,4 +1,10 @@
-"""HTTP entrypoint for the Impala News video render worker."""
+"""HTTP entrypoint for the Impala News video render worker.
+
+The render endpoint is asynchronous: POST /render queues a job and returns a
+job id immediately, and GET /job/<id> reports progress and the final result.
+Long renders (several minutes on small CPUs) therefore never depend on a
+single long-lived HTTP connection or proxy timeout.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +13,9 @@ import logging
 import os
 import shutil
 import threading
+import time
 import traceback
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict
 
@@ -40,11 +48,74 @@ logging.basicConfig(
 logger = logging.getLogger("impala.video.worker")
 
 RENDER_LOCK = threading.Lock()
+JOBS: Dict[str, Dict[str, Any]] = {}
+JOBS_LOCK = threading.Lock()
+JOB_TTL_SECONDS = 60 * 60
+MAX_JOBS = 60
 MAX_BODY_BYTES = 4 * 1024 * 1024
 
 
+def cleanup_jobs() -> None:
+    now = time.time()
+    with JOBS_LOCK:
+        for job_id in list(JOBS):
+            job = JOBS[job_id]
+            if (
+                job["status"] in ("ready", "failed")
+                and now - float(job.get("finishedAt") or now) > JOB_TTL_SECONDS
+            ):
+                JOBS.pop(job_id, None)
+        while len(JOBS) > MAX_JOBS:
+            oldest = min(JOBS, key=lambda key: float(JOBS[key].get("createdAt") or 0))
+            JOBS.pop(oldest, None)
+
+
+def run_job(job_id: str, payload: Dict[str, Any]) -> None:
+    article_id = (payload.get("article") or {}).get("id")
+    started_at = time.time()
+    with RENDER_LOCK:
+        with JOBS_LOCK:
+            if job_id not in JOBS:
+                return
+            JOBS[job_id]["status"] = "rendering"
+            JOBS[job_id]["startedAt"] = started_at
+        logger.info("Render started for article %s (job %s)", article_id, job_id)
+        try:
+            result = render_video(payload)
+            with JOBS_LOCK:
+                if job_id in JOBS:
+                    JOBS[job_id].update(
+                        status="ready",
+                        result=result,
+                        finishedAt=time.time(),
+                    )
+            logger.info(
+                "Render finished for article %s in %.1fs",
+                article_id,
+                time.time() - started_at,
+            )
+        except WorkerError as exc:
+            logger.error("Render failed: %s", exc)
+            with JOBS_LOCK:
+                if job_id in JOBS:
+                    JOBS[job_id].update(
+                        status="failed",
+                        error=str(exc)[:600],
+                        finishedAt=time.time(),
+                    )
+        except Exception as exc:
+            logger.error("Render crashed: %s\n%s", exc, traceback.format_exc())
+            with JOBS_LOCK:
+                if job_id in JOBS:
+                    JOBS[job_id].update(
+                        status="failed",
+                        error="Video render failed",
+                        finishedAt=time.time(),
+                    )
+
+
 class VideoWorkerHandler(BaseHTTPRequestHandler):
-    server_version = "ImpalaVideoWorker/1.0"
+    server_version = "ImpalaVideoWorker/1.1"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         logger.info("%s - %s", self.address_string(), fmt % args)
@@ -67,24 +138,48 @@ class VideoWorkerHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
-        if path not in ("/health", "/"):
-            self._send(404, {"success": False, "error": "Not found"})
+        if path in ("/health", "/"):
+            self._send(
+                200,
+                {
+                    "ok": True,
+                    "service": "impala-video-worker",
+                    "ffmpeg": bool(shutil.which("ffmpeg")),
+                    "ffprobe": bool(shutil.which("ffprobe")),
+                    "aiProvider": env_value("AI_PROVIDER", "groq"),
+                    "ttsConfigured": bool(
+                        env_value("TTS_API_URL") and env_value("TTS_API_TOKEN")
+                    ),
+                    "cloudinaryConfigured": bool(
+                        env_value("CLOUDINARY_CLOUD_NAME")
+                        and env_value("CLOUDINARY_UPLOAD_PRESET")
+                    ),
+                },
+            )
             return
-        self._send(
-            200,
-            {
-                "ok": True,
-                "service": "impala-video-worker",
-                "ffmpeg": bool(shutil.which("ffmpeg")),
-                "ffprobe": bool(shutil.which("ffprobe")),
-                "aiProvider": env_value("AI_PROVIDER", "groq"),
-                "ttsConfigured": bool(env_value("TTS_API_URL") and env_value("TTS_API_TOKEN")),
-                "cloudinaryConfigured": bool(
-                    env_value("CLOUDINARY_CLOUD_NAME")
-                    and env_value("CLOUDINARY_UPLOAD_PRESET")
-                ),
-            },
-        )
+        if path.startswith("/job/"):
+            if not self._authorized():
+                self._send(401, {"success": False, "error": "Unauthorized"})
+                return
+            cleanup_jobs()
+            job_id = path[len("/job/") :].strip()
+            with JOBS_LOCK:
+                job = dict(JOBS[job_id]) if job_id in JOBS else None
+            if not job:
+                self._send(404, {"success": False, "error": "Job not found"})
+                return
+            payload: Dict[str, Any] = {
+                "success": job["status"] != "failed",
+                "jobId": job_id,
+                "status": job["status"],
+            }
+            if job.get("result") is not None:
+                payload["result"] = job["result"]
+            if job.get("error"):
+                payload["error"] = job["error"]
+            self._send(200, payload)
+            return
+        self._send(404, {"success": False, "error": "Not found"})
 
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
@@ -106,21 +201,26 @@ class VideoWorkerHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send(400, {"success": False, "error": f"Invalid JSON: {exc}"})
             return
+        if not isinstance(payload, dict) or not isinstance(payload.get("article"), dict):
+            self._send(400, {"success": False, "error": "article payload is required"})
+            return
 
-        try:
-            with RENDER_LOCK:
-                logger.info(
-                    "Render requested for article %s",
-                    (payload.get("article") or {}).get("id"),
-                )
-                result = render_video(payload)
-            self._send(200, result)
-        except WorkerError as exc:
-            logger.error("Render failed: %s", exc)
-            self._send(500, {"success": False, "error": str(exc)[:600]})
-        except Exception as exc:
-            logger.error("Render crashed: %s\n%s", exc, traceback.format_exc())
-            self._send(500, {"success": False, "error": "Video render failed"})
+        cleanup_jobs()
+        job_id = uuid.uuid4().hex
+        now = time.time()
+        with JOBS_LOCK:
+            JOBS[job_id] = {
+                "status": "queued",
+                "createdAt": now,
+                "finishedAt": None,
+                "result": None,
+                "error": None,
+            }
+        worker = threading.Thread(
+            target=run_job, args=(job_id, payload), name=f"render-{job_id[:8]}", daemon=True
+        )
+        worker.start()
+        self._send(202, {"success": True, "jobId": job_id, "status": "queued"})
 
 
 class ReusableThreadingHTTPServer(ThreadingHTTPServer):

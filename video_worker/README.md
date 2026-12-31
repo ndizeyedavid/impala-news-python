@@ -4,8 +4,9 @@ Standalone motion-graphic short-video renderer for Impala News.
 
 ## What it does
 
-1. Receives an article payload on `POST /render`.
-2. Uses Groq (or DeepSeek when configured) to write a 4-5 scene English script.
+1. Receives an article payload on `POST /render`, queues a render job and
+   returns `{ "jobId": "..." }` immediately.
+2. Uses Groq (or DeepSeek when configured) to write a 4-scene English script.
 3. Uses the existing TTS provider to generate English voiceover per scene.
 4. Downloads the article cover and inline images.
 5. Renders 720x1280 vertical scenes with ffmpeg: cover crop, subtle motion,
@@ -36,14 +37,20 @@ Health check:
 curl http://127.0.0.1/health
 ```
 
-Render request:
+Render request (returns a job id right away):
 
 ```bash
 curl -X POST http://127.0.0.1/render \
   -H "Authorization: Bearer $WORKER_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"article":{"id":1,"title":"...","content":"<p>...</p>","imageUrl":"..."}}'
+
+curl http://127.0.0.1/job/<jobId> -H "Authorization: Bearer $WORKER_TOKEN"
 ```
+
+`GET /job/<jobId>` returns `status` as `queued`, `rendering`, `ready` or
+`failed`. When ready, `result` holds `videoUrl`, `thumbnailUrl`, `duration`,
+`script`, `provider` and `model`.
 
 ## Swap AI provider to DeepSeek
 
