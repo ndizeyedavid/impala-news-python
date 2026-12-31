@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from sqlalchemy import func, or_, select, update
 
 from app.core.deps import AdminUser, SessionDep
@@ -49,7 +49,9 @@ async def list_media(request: Request, _admin: AdminUser, session: SessionDep) -
 
 
 @router.post("/register", status_code=201, summary="Register uploaded media (admin)")
-async def register_media(request: Request, _admin: AdminUser, session: SessionDep) -> Any:
+async def register_media(
+    request: Request, response: Response, _admin: AdminUser, session: SessionDep
+) -> Any:
     body = await read_json_body(request)
     async with api_guard({"success": False, "message": "Server error"}):
         url = body.get("url")
@@ -67,16 +69,70 @@ async def register_media(request: Request, _admin: AdminUser, session: SessionDe
             raise ValueError("Invalid width")
         if js_truthy(height_raw) and height is None:
             raise ValueError("Invalid height")
+        public_id = body.get("publicId") or None
+        file_name = body.get("fileName") or None
+        mime_type = body.get("mimeType") or None
+        alt_text = body.get("altText") or None
+
+        # Registering the same upload twice must reuse the existing gallery row.
+        existing = await session.scalar(select(Media).where(Media.url == url).limit(1))
+        if (
+            existing is None
+            and file_name
+            and mime_type
+            and size is not None
+            and width is not None
+            and height is not None
+        ):
+            existing = await session.scalar(
+                select(Media)
+                .where(
+                    Media.file_name == file_name,
+                    Media.mime_type == mime_type,
+                    Media.size == size,
+                    Media.width == width,
+                    Media.height == height,
+                )
+                .order_by(Media.id.asc())
+                .limit(1)
+            )
+        if existing is not None:
+            changed = False
+            if not existing.alt_text and alt_text:
+                existing.alt_text = alt_text
+                changed = True
+            if not existing.file_name and file_name:
+                existing.file_name = file_name
+                changed = True
+            if existing.size is None and size is not None:
+                existing.size = size
+                changed = True
+            if existing.width is None and width is not None:
+                existing.width = width
+                changed = True
+            if existing.height is None and height is not None:
+                existing.height = height
+                changed = True
+            if existing.public_id is None and public_id:
+                existing.public_id = public_id
+                changed = True
+            if changed:
+                existing.updated_at = utcnow()
+                session.add(existing)
+                await session.flush()
+            response.status_code = 200
+            return {"success": True, "media": serialize_media(existing)}
+
         now = utcnow()
         media = Media(
             url=url,
-            public_id=body.get("publicId") or None,
-            file_name=body.get("fileName") or None,
-            mime_type=body.get("mimeType") or None,
+            public_id=public_id,
+            file_name=file_name,
+            mime_type=mime_type,
             size=size,
             width=width,
             height=height,
-            alt_text=body.get("altText") or None,
+            alt_text=alt_text,
             usage_count=0,
             created_at=now,
             updated_at=now,

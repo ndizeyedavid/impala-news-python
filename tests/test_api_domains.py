@@ -447,6 +447,40 @@ async def test_media_registry(client, admin_headers, db):
         assert listing.json()["media"][0]["id"] == media_id
         assert listing.json()["total"] == 1
 
+        # Registering the same URL or identical file metadata reuses the row.
+        duplicate = await client.post(
+            "/api/media/register",
+            headers=admin_headers,
+            json={
+                "url": media["url"],
+                "fileName": media["fileName"],
+                "mimeType": "image/png",
+                "size": 1234,
+                "width": 100,
+                "height": 50,
+            },
+        )
+        assert duplicate.status_code == 200, duplicate.text
+        assert duplicate.json()["media"]["id"] == media_id
+        same_file_new_url = await client.post(
+            "/api/media/register",
+            headers=admin_headers,
+            json={
+                "url": f"https://res.cloudinary.com/demo/image/upload/copy-{suffix}.png",
+                "fileName": media["fileName"],
+                "mimeType": "image/png",
+                "size": 1234,
+                "width": 100,
+                "height": 50,
+                "altText": "filled later",
+            },
+        )
+        assert same_file_new_url.status_code == 200, same_file_new_url.text
+        assert same_file_new_url.json()["media"]["id"] == media_id
+        assert same_file_new_url.json()["media"]["altText"] == "pytest alt"
+        listing_after = await client.get(f"/api/media?q=pytest-{suffix}", headers=admin_headers)
+        assert listing_after.json()["total"] == 1
+
         used = await client.post(f"/api/media/{media_id}/use", headers=admin_headers)
         assert used.status_code == 200
         assert used.json()["media"]["usageCount"] == 1
