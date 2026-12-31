@@ -11,7 +11,9 @@ from app.core.deps import AdminUser, SessionDep
 from app.core.errors import ApiError
 from app.core.http import api_guard, read_json_body
 from app.core.jsutil import js_parse_int, js_truthy, utcnow
-from app.models.promotions import Media
+from app.models.communications import Popup
+from app.models.content import Article
+from app.models.promotions import Ad, Advertisement, Auction, Media
 from app.schemas.serializers import serialize_media
 
 router = APIRouter(prefix="/media", tags=["Media"])
@@ -140,6 +142,158 @@ async def register_media(
         session.add(media)
         await session.flush()
         return {"success": True, "media": serialize_media(media)}
+
+
+async def _find_media_references(session: Any, media: Media) -> list[dict[str, Any]]:
+    """Every content row that points at this exact image URL."""
+    url = media.url
+    articles = list(
+        (
+            await session.scalars(
+                select(Article).where(or_(Article.image_url == url, Article.content.contains(url)))
+            )
+        ).all()
+    )
+    ads = list(
+        (
+            await session.scalars(
+                select(Ad).where(or_(Ad.image_url == url, Ad.mobile_image_url == url))
+            )
+        ).all()
+    )
+    advertisements = list(
+        (await session.scalars(select(Advertisement).where(Advertisement.image_url == url))).all()
+    )
+    popups = list((await session.scalars(select(Popup).where(Popup.image_url == url))).all())
+    auctions = list((await session.scalars(select(Auction).where(Auction.images.contains(url)))).all())
+
+    references: list[dict[str, Any]] = []
+    for article in articles:
+        if article.image_url == url:
+            references.append(
+                {
+                    "type": "article",
+                    "field": "cover",
+                    "label": "Article cover",
+                    "id": article.id,
+                    "title": article.title,
+                }
+            )
+        if url in str(article.content or ""):
+            references.append(
+                {
+                    "type": "article",
+                    "field": "content",
+                    "label": "Article content",
+                    "id": article.id,
+                    "title": article.title,
+                }
+            )
+    for ad in ads:
+        if ad.image_url == url:
+            references.append(
+                {
+                    "type": "ad",
+                    "field": "desktop",
+                    "label": "Ad desktop image",
+                    "id": ad.id,
+                    "title": ad.title,
+                }
+            )
+        if ad.mobile_image_url == url:
+            references.append(
+                {
+                    "type": "ad",
+                    "field": "mobile",
+                    "label": "Ad mobile image",
+                    "id": ad.id,
+                    "title": ad.title,
+                }
+            )
+    for advertisement in advertisements:
+        references.append(
+            {
+                "type": "advertisement",
+                "field": "image",
+                "label": "Advertisement image",
+                "id": advertisement.id,
+                "title": advertisement.title,
+            }
+        )
+    for popup in popups:
+        references.append(
+            {
+                "type": "popup",
+                "field": "image",
+                "label": "Popup image",
+                "id": popup.id,
+                "title": popup.title,
+            }
+        )
+    for auction in auctions:
+        image_urls = [part.strip() for part in str(auction.images or "").split(",") if part.strip()]
+        if url in image_urls:
+            references.append(
+                {
+                    "type": "auction",
+                    "field": "images",
+                    "label": "Auction image",
+                    "id": auction.id,
+                    "title": auction.title,
+                }
+            )
+    return references
+
+
+@router.get("/{media_id}/references", summary="List content using this image (admin)")
+async def media_references(media_id: str, _admin: AdminUser, session: SessionDep) -> Any:
+    async with api_guard({"success": False, "message": "Server error"}):
+        parsed_id = js_parse_int(media_id)
+        if parsed_id is None:
+            raise ApiError(400, {"success": False, "message": "Invalid id"})
+        media = await session.get(Media, parsed_id)
+        if media is None:
+            raise ApiError(404, {"success": False, "message": "Image not found"})
+        references = await _find_media_references(session, media)
+        return {"success": True, "media": serialize_media(media), "references": references}
+
+
+@router.delete("/{media_id}", summary="Delete a gallery image after confirmation (admin)")
+async def delete_media(media_id: str, request: Request, _admin: AdminUser, session: SessionDep) -> Any:
+    body = await read_json_body(request)
+    async with api_guard({"success": False, "message": "Server error"}):
+        parsed_id = js_parse_int(media_id)
+        if parsed_id is None:
+            raise ApiError(400, {"success": False, "message": "Invalid id"})
+        media = await session.get(Media, parsed_id)
+        if media is None:
+            raise ApiError(404, {"success": False, "message": "Image not found"})
+        if body.get("confirm") is not True:
+            raise ApiError(
+                400,
+                {
+                    "success": False,
+                    "message": "Confirmation is required before deleting an image",
+                },
+            )
+        references = await _find_media_references(session, media)
+        if references and body.get("acknowledgeReferences") is not True:
+            raise ApiError(
+                409,
+                {
+                    "success": False,
+                    "message": "This image is referenced by existing content",
+                    "references": references,
+                },
+            )
+        await session.delete(media)
+        await session.flush()
+        return {
+            "success": True,
+            "message": "Image deleted from gallery",
+            "id": parsed_id,
+            "references": references,
+        }
 
 
 @router.post("/{media_id}/use", summary="Increment media usage (admin)")

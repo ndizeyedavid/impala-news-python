@@ -436,6 +436,7 @@ async def test_media_registry(client, admin_headers, db):
     assert created.status_code == 201, created.text
     media = created.json()["media"]
     media_id = media["id"]
+    article_id: int | None = None
     try:
         assert media["size"] == 1234
         assert media["width"] == 100
@@ -487,7 +488,61 @@ async def test_media_registry(client, admin_headers, db):
         invalid = await client.post("/api/media/abc/use", headers=admin_headers)
         assert invalid.status_code == 400
         assert invalid.json() == {"success": False, "message": "Invalid id"}
+
+        # References endpoint reports unused images and delete requires confirmation.
+        refs_empty = await client.get(f"/api/media/{media_id}/references", headers=admin_headers)
+        assert refs_empty.status_code == 200
+        assert refs_empty.json()["references"] == []
+        requires_confirm = await client.request(
+            "DELETE", f"/api/media/{media_id}", headers=admin_headers, json={}
+        )
+        assert requires_confirm.status_code == 400
+        assert requires_confirm.json()["message"] == "Confirmation is required before deleting an image"
+
+        # A referenced image requires acknowledging the listed references.
+        cats = await client.get("/api/categories")
+        category_id = cats.json()["categories"][0]["id"]
+        created_article = await client.post(
+            "/api/articles",
+            headers=admin_headers,
+            json={
+                "title": f"Media reference test {suffix}",
+                "content": f'<p>Photo: <img src="{media["url"]}" /></p>',
+                "excerpt": "Ref test",
+                "categoryId": category_id,
+                "authorName": "Test Reporter",
+                "status": "published",
+                "imageUrl": media["url"],
+            },
+        )
+        assert created_article.status_code == 201, created_article.text
+        article_id = created_article.json()["id"]
+        refs = await client.get(f"/api/media/{media_id}/references", headers=admin_headers)
+        assert refs.status_code == 200, refs.text
+        labels = [ref["label"] for ref in refs.json()["references"]]
+        assert "Article cover" in labels
+        assert "Article content" in labels
+        blocked = await client.request(
+            "DELETE", f"/api/media/{media_id}", headers=admin_headers, json={"confirm": True}
+        )
+        assert blocked.status_code == 409
+        assert blocked.json()["message"] == "This image is referenced by existing content"
+        assert len(blocked.json()["references"]) == len(labels)
+
+        deleted = await client.request(
+            "DELETE",
+            f"/api/media/{media_id}",
+            headers=admin_headers,
+            json={"confirm": True, "acknowledgeReferences": True},
+        )
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["id"] == media_id
+        assert len(deleted.json()["references"]) == len(labels)
+        gone = await client.get(f"/api/media/{media_id}/references", headers=admin_headers)
+        assert gone.status_code == 404
     finally:
+        if article_id is not None:
+            await db.execute("DELETE FROM articles WHERE id = $1", article_id)
         await db.execute("DELETE FROM media WHERE id = $1", media_id)
 
     missing = await client.post(f"/api/media/{media_id}/use", headers=admin_headers)

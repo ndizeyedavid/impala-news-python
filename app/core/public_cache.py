@@ -92,6 +92,7 @@ _INVALIDATION_RULES = [
     (("POST",), re.compile(r"^/api/feedback$")),
     (("POST",), re.compile(r"^/api/media/register$")),
     (("POST",), re.compile(r"^/api/media/\d+/use$")),
+    (("DELETE",), re.compile(r"^/api/media/\d+$")),
     (("POST",), re.compile(r"^/api/newsletter/subscribe$")),
     (("PATCH",), re.compile(r"^/api/newsletter/\d+/toggle$")),
     (("DELETE",), re.compile(r"^/api/newsletter/\d+$")),
