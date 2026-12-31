@@ -11,6 +11,7 @@ import pytest
 
 from app.core.config import settings
 from app.services import ai_service
+from tests.conftest import TEST_ADMIN_EMAIL
 
 
 def _groq_response(content: str) -> dict[str, Any]:
@@ -107,8 +108,142 @@ async def test_ai_summary_cached_regenerated_and_deleted(client, admin_headers, 
         auto_row = next(row for row in rows if row["requestedLanguage"] == "auto")
         assert auto_row["articleTitle"].startswith("AI Test Article")
         assert auto_row["articleSlug"] == f"ai-test-article-{suffix}"
+        assert auto_row["isEdited"] is False
+        assert auto_row["feedback"] == {"up": 0, "down": 0, "reasons": []}
 
-        # Admin regenerate calls Groq even when a fresh cache row exists.
+        # Admin edits correct the cached summary without changing the article hash.
+        edited_summary = f"Incamake yavuguruwe kuri {suffix}."
+        edited = await client.patch(
+            f"/api/ai-summaries/{auto_row['id']}",
+            headers=admin_headers,
+            json={
+                "summary": edited_summary,
+                "keyPoints": ["Icya mbere gishya", "Icya kabiri gishya"],
+                "importantDetails": [{"label": "Aho", "value": "Kigali"}],
+            },
+        )
+        assert edited.status_code == 200, edited.text
+        edited_payload = edited.json()["summary"]
+        assert edited_payload["summary"] == edited_summary
+        assert edited_payload["isEdited"] is True
+        assert edited_payload["editedBy"] == TEST_ADMIN_EMAIL
+        assert edited_payload["editedAt"]
+        assert edited_payload["articleTitle"].startswith("AI Test Article")
+        assert edited_payload["keyPoints"] == ["Icya mbere gishya", "Icya kabiri gishya"]
+        assert edited_payload["importantDetails"] == [{"label": "Aho", "value": "Kigali"}]
+
+        # Public read serves the edited cached text without calling Groq.
+        edited_read = await client.get(
+            f"/api/articles/{article_id}/ai-summary?lang=auto&cb=edit"
+        )
+        assert edited_read.status_code == 200
+        assert edited_read.json()["cached"] is True
+        assert edited_read.json()["summary"] == edited_summary
+        assert edited_read.json()["isEdited"] is True
+        assert len(calls) == 3
+
+        # Readers can rate the summary and leave a reason when it is not helpful.
+        up_vote = await client.post(
+            f"/api/ai-summaries/{auto_row['id']}/feedback",
+            json={"visitorId": "visitor-one", "vote": "up"},
+        )
+        assert up_vote.status_code == 200, up_vote.text
+        assert up_vote.json() == {
+            "success": True,
+            "vote": "up",
+            "reason": None,
+            "counts": {"up": 1, "down": 0},
+        }
+        down_vote = await client.post(
+            f"/api/ai-summaries/{auto_row['id']}/feedback",
+            json={"visitorId": "visitor-one", "vote": "down", "reason": "Hari ikosa ku izina."},
+        )
+        assert down_vote.status_code == 200, down_vote.text
+        assert down_vote.json() == {
+            "success": True,
+            "vote": "down",
+            "reason": "Hari ikosa ku izina.",
+            "counts": {"up": 0, "down": 1},
+        }
+        second_down = await client.post(
+            f"/api/ai-summaries/{auto_row['id']}/feedback",
+            json={
+                "visitorId": "visitor-two",
+                "vote": "down",
+                "reason": "Icyakongorwa: koresha ururimi rworoshye.",
+            },
+        )
+        assert second_down.status_code == 200
+        assert second_down.json()["counts"] == {"up": 0, "down": 2}
+        second_up = await client.post(
+            f"/api/ai-summaries/{auto_row['id']}/feedback",
+            json={"visitorId": "visitor-three", "vote": "up"},
+        )
+        assert second_up.status_code == 200
+        assert second_up.json()["counts"] == {"up": 1, "down": 2}
+
+        listed_with_feedback = await client.get("/api/ai-summaries", headers=admin_headers)
+        feedback_row = next(
+            row
+            for row in listed_with_feedback.json()["summaries"]
+            if row["id"] == auto_row["id"]
+        )
+        assert feedback_row["feedback"]["up"] == 1
+        assert feedback_row["feedback"]["down"] == 2
+        assert {reason["reason"] for reason in feedback_row["feedback"]["reasons"]} == {
+            "Hari ikosa ku izina.",
+            "Icyakongorwa: koresha ururimi rworoshye.",
+        }
+        assert all("visitor" not in reason for reason in feedback_row["feedback"]["reasons"])
+
+        # Feedback validation and auth guards.
+        assert (
+            await client.post(
+                f"/api/ai-summaries/{auto_row['id']}/feedback",
+                json={"visitorId": "short", "vote": "up"},
+            )
+        ).status_code == 400
+        assert (
+            await client.post(
+                f"/api/ai-summaries/{auto_row['id']}/feedback",
+                json={"visitorId": "visitor-four", "vote": "meh"},
+            )
+        ).status_code == 400
+        assert (
+            await client.post(
+                f"/api/ai-summaries/{auto_row['id']}/feedback",
+                json={"visitorId": "visitor-four", "vote": "down", "reason": "x" * 601},
+            )
+        ).status_code == 400
+        assert (
+            await client.post(
+                "/api/ai-summaries/999999/feedback",
+                json={"visitorId": "visitor-four", "vote": "up"},
+            )
+        ).status_code == 404
+        assert (
+            await client.patch(f"/api/ai-summaries/{auto_row['id']}", json={"summary": "x"})
+        ).status_code == 401
+        assert (
+            await client.patch(
+                f"/api/ai-summaries/{auto_row['id']}",
+                headers=admin_headers,
+                json={"summary": "   "},
+            )
+        ).status_code == 400
+        assert (
+            await client.patch(
+                f"/api/ai-summaries/{auto_row['id']}",
+                headers=admin_headers,
+                json={"keyPoints": ["ok"], "importantDetails": [{"label": "Aho", "value": ""}]},
+            )
+        ).status_code == 400
+        assert (
+            await client.patch("/api/ai-summaries/999999", headers=admin_headers, json={"summary": "x"})
+        ).status_code == 404
+
+        # Admin regenerate calls Groq even when a fresh cache row exists and
+        # clears the manual-edit flag.
         regenerated = await client.post(
             f"/api/ai-summaries/{article_id}/regenerate",
             headers=admin_headers,
@@ -116,12 +251,28 @@ async def test_ai_summary_cached_regenerated_and_deleted(client, admin_headers, 
         )
         assert regenerated.status_code == 200, regenerated.text
         assert regenerated.json()["cached"] is False
+        assert regenerated.json()["isEdited"] is False
+        assert regenerated.json()["editedBy"] is None
         assert len(calls) == 4
 
-        # Admin delete clears the cache row.
+        # Admin delete clears the cache row and its feedback (ON DELETE CASCADE).
+        assert (
+            await db.fetchval(
+                "SELECT COUNT(*) FROM article_ai_summary_feedback WHERE summary_id = $1",
+                auto_row["id"],
+            )
+            == 3
+        )
         deleted = await client.delete(f"/api/ai-summaries/{auto_row['id']}", headers=admin_headers)
         assert deleted.status_code == 200
         assert deleted.json() == {"success": True, "message": "AI summary deleted"}
+        assert (
+            await db.fetchval(
+                "SELECT COUNT(*) FROM article_ai_summary_feedback WHERE summary_id = $1",
+                auto_row["id"],
+            )
+            == 0
+        )
         missing = await client.delete(f"/api/ai-summaries/{auto_row['id']}", headers=admin_headers)
         assert missing.status_code == 404
     finally:

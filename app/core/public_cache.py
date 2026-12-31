@@ -98,6 +98,7 @@ _INVALIDATION_RULES = [
     (("POST",), re.compile(r"^/api/newsletter/send$")),
     (("POST",), re.compile(r"^/api/newsletter/send-digest$")),
     (("POST",), re.compile(r"^/api/ai-summaries/\d+/regenerate$")),
+    (("PATCH",), re.compile(r"^/api/ai-summaries/\d+$")),
     (("DELETE",), re.compile(r"^/api/ai-summaries/\d+$")),
 ]
 

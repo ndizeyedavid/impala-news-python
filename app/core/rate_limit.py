@@ -47,6 +47,7 @@ class RateLimiter:
 contact_rate_limiter = RateLimiter(max_per_window=3)
 feedback_rate_limiter = RateLimiter(max_per_window=5)
 ai_summary_rate_limiter = RateLimiter(max_per_window=20)
+ai_summary_feedback_rate_limiter = RateLimiter(max_per_window=30)
 ai_ask_rate_limiter = RateLimiter(max_per_window=25)
 ai_chat_rate_limiter = RateLimiter(max_per_window=40)
 ai_title_rate_limiter = RateLimiter(max_per_window=40)
@@ -55,6 +56,7 @@ __all__ = [
     "RateLimiter",
     "ai_ask_rate_limiter",
     "ai_chat_rate_limiter",
+    "ai_summary_feedback_rate_limiter",
     "ai_summary_rate_limiter",
     "ai_title_rate_limiter",
     "client_key",

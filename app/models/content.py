@@ -100,6 +100,25 @@ class ArticleAiSummary(Base):
     key_points: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
     important_details: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
     model: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_edited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=False), nullable=True)
+    edited_by: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), nullable=False, default=utcnow)
+
+
+class ArticleAiSummaryFeedback(Base):
+    __tablename__ = "article_ai_summary_feedback"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    summary_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("article_ai_summaries.id", ondelete="CASCADE", onupdate="CASCADE"),
+        nullable=False,
+    )
+    visitor_id: Mapped[str] = mapped_column(Text, nullable=False)
+    vote: Mapped[str] = mapped_column(Text, nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=False), nullable=False, default=utcnow)
 
@@ -135,6 +154,7 @@ __all__ = [
     "AiMessage",
     "Article",
     "ArticleAiSummary",
+    "ArticleAiSummaryFeedback",
     "Category",
     "Comment",
     "User",

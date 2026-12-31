@@ -8,7 +8,7 @@ import re
 from typing import Any
 
 from fastapi import APIRouter, Request
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.deps import AdminUser, SessionDep
@@ -18,10 +18,18 @@ from app.core.jsutil import js_parse_int, prisma_iso, utcnow
 from app.core.rate_limit import (
     ai_ask_rate_limiter,
     ai_chat_rate_limiter,
+    ai_summary_feedback_rate_limiter,
     ai_summary_rate_limiter,
     ai_title_rate_limiter,
 )
-from app.models.content import AiConversation, AiMessage, Article, ArticleAiSummary, Category
+from app.models.content import (
+    AiConversation,
+    AiMessage,
+    Article,
+    ArticleAiSummary,
+    ArticleAiSummaryFeedback,
+    Category,
+)
 from app.services.ai_service import (
     MAX_CHAT_ARTICLES,
     MAX_CHAT_MESSAGE_CHARS,
@@ -42,9 +50,21 @@ from app.services.ai_service import (
     normalize_history,
     normalize_requested_language,
 )
+from app.services.ai_summary_schema import ensure_ai_summary_schema
 from app.services.ai_usage import get_ai_analytics
 
 logger = logging.getLogger("impala.ai")
+
+_FEEDBACK_VISITOR_RE = re.compile(r"^[A-Za-z0-9_-]{8,100}$")
+_MAX_FEEDBACK_REASON_CHARS = 600
+_SUMMARY_EDIT_LIMITS = {
+    "summary": 4000,
+    "key_points": 12,
+    "key_point": 600,
+    "details": 12,
+    "detail_label": 120,
+    "detail_value": 1000,
+}
 
 articles_router = APIRouter(prefix="/articles", tags=["AI"])
 router = APIRouter(prefix="/ai-summaries", tags=["AI"])
@@ -107,10 +127,111 @@ def _summary_payload(row: ArticleAiSummary, *, cached: bool) -> dict[str, Any]:
         "importantDetails": list(row.important_details or []),
         "model": row.model or default_model(),
         "cached": cached,
+        "isEdited": bool(row.is_edited),
+        "editedAt": prisma_iso(row.edited_at),
+        "editedBy": row.edited_by or None,
         "createdAt": prisma_iso(row.created_at),
         "updatedAt": prisma_iso(row.updated_at or row.created_at),
         "generatedAt": prisma_iso(row.updated_at or row.created_at),
     }
+
+
+def _build_feedback_summary(rows: list[ArticleAiSummaryFeedback]) -> dict[str, Any]:
+    up = 0
+    down = 0
+    reasons: list[dict[str, Any]] = []
+    for row in rows:
+        if row.vote == "up":
+            up += 1
+        elif row.vote == "down":
+            down += 1
+            reason = str(row.reason or "").strip()
+            if reason:
+                reasons.append(
+                    {
+                        "id": row.id,
+                        "reason": reason,
+                        "createdAt": prisma_iso(row.created_at),
+                        "updatedAt": prisma_iso(row.updated_at or row.created_at),
+                    }
+                )
+    return {"up": up, "down": down, "reasons": reasons}
+
+
+def _serialize_admin_summary(
+    row: ArticleAiSummary,
+    *,
+    title: str,
+    slug: str,
+    feedback_rows: list[ArticleAiSummaryFeedback] | None = None,
+) -> dict[str, Any]:
+    item = _summary_payload(row, cached=True)
+    item.pop("cached", None)
+    item["articleTitle"] = title or ""
+    item["articleSlug"] = slug or ""
+    item["feedback"] = _build_feedback_summary(feedback_rows or [])
+    return item
+
+
+def _parse_summary_edit(body: Any) -> dict[str, Any]:
+    source = body if isinstance(body, dict) else {}
+    data: dict[str, Any] = {}
+    provided = False
+
+    if "summary" in source:
+        summary = str(source.get("summary") or "").strip()
+        if not summary:
+            raise ApiError(400, {"success": False, "message": "Summary is required"})
+        if len(summary) > _SUMMARY_EDIT_LIMITS["summary"]:
+            raise ApiError(400, {"success": False, "message": "Summary is too long"})
+        data["summary"] = summary
+        provided = True
+
+    if "keyPoints" in source:
+        raw_points = source.get("keyPoints")
+        if not isinstance(raw_points, list):
+            raise ApiError(400, {"success": False, "message": "Key points must be a list"})
+        if len(raw_points) > _SUMMARY_EDIT_LIMITS["key_points"]:
+            raise ApiError(400, {"success": False, "message": "Too many key points"})
+        points = [str(point or "").strip() for point in raw_points]
+        points = [point for point in points if point]
+        if any(len(point) > _SUMMARY_EDIT_LIMITS["key_point"] for point in points):
+            raise ApiError(400, {"success": False, "message": "A key point is too long"})
+        data["key_points"] = points
+        provided = True
+
+    if "importantDetails" in source:
+        raw_details = source.get("importantDetails")
+        if not isinstance(raw_details, list):
+            raise ApiError(400, {"success": False, "message": "Important details must be a list"})
+        if len(raw_details) > _SUMMARY_EDIT_LIMITS["details"]:
+            raise ApiError(400, {"success": False, "message": "Too many important details"})
+        details: list[dict[str, str]] = []
+        for item in raw_details:
+            label = str((item or {}).get("label") or "").strip() if isinstance(item, dict) else ""
+            value = str((item or {}).get("value") or "").strip() if isinstance(item, dict) else ""
+            if not label and not value:
+                continue
+            if not label or not value:
+                raise ApiError(
+                    400,
+                    {
+                        "success": False,
+                        "message": "Each important detail needs a label and a value",
+                    },
+                )
+            if (
+                len(label) > _SUMMARY_EDIT_LIMITS["detail_label"]
+                or len(value) > _SUMMARY_EDIT_LIMITS["detail_value"]
+            ):
+                raise ApiError(400, {"success": False, "message": "An important detail is too long"})
+            details.append({"label": label, "value": value})
+        data["important_details"] = details
+        provided = True
+
+    if not provided:
+        raise ApiError(400, {"success": False, "message": "No summary changes provided"})
+    return data
 
 
 async def _upsert_summary(
@@ -130,6 +251,9 @@ async def _upsert_summary(
         key_points=payload.get("key_points") or [],
         important_details=payload.get("important_details") or [],
         model=payload.get("model") or default_model(),
+        is_edited=False,
+        edited_at=None,
+        edited_by=None,
         created_at=now,
         updated_at=now,
     )
@@ -142,6 +266,9 @@ async def _upsert_summary(
             "key_points": statement.excluded.key_points,
             "important_details": statement.excluded.important_details,
             "model": statement.excluded.model,
+            "is_edited": False,
+            "edited_at": None,
+            "edited_by": None,
             "updated_at": now,
         },
     )
@@ -156,6 +283,7 @@ async def _upsert_summary(
 @articles_router.get("/{article_id}/ai-summary", summary="Get or generate an article AI summary")
 async def get_ai_summary(article_id: str, request: Request, session: SessionDep) -> Any:
     async with api_guard({"success": False, "message": "Server error"}):
+        await ensure_ai_summary_schema()
         language = _language_from(request.query_params.get("lang"))
         article, category_name = await _load_article(session, _parse_id(article_id), allow_unpublished=False)
         digest = article_content_hash(article.title, article.content)
@@ -224,6 +352,7 @@ async def ask_about_article(article_id: str, request: Request, session: SessionD
 @router.get("", summary="List cached AI summaries (admin)")
 async def list_ai_summaries(_admin: AdminUser, session: SessionDep) -> Any:
     async with api_guard({"success": False, "message": "Server error"}):
+        await ensure_ai_summary_schema()
         rows = (
             await session.execute(
                 select(ArticleAiSummary, Article.title, Article.slug)
@@ -231,14 +360,136 @@ async def list_ai_summaries(_admin: AdminUser, session: SessionDep) -> Any:
                 .order_by(ArticleAiSummary.updated_at.desc())
             )
         ).all()
-        summaries: list[dict[str, Any]] = []
-        for row, title, slug in rows:
-            item = _summary_payload(row, cached=True)
-            item.pop("cached", None)
-            item["articleTitle"] = title
-            item["articleSlug"] = slug
-            summaries.append(item)
+        summary_ids = [row.id for row, _title, _slug in rows]
+        feedback_by_summary: dict[int, list[ArticleAiSummaryFeedback]] = {}
+        if summary_ids:
+            feedback_rows = list(
+                (
+                    await session.scalars(
+                        select(ArticleAiSummaryFeedback)
+                        .where(ArticleAiSummaryFeedback.summary_id.in_(summary_ids))
+                        .order_by(ArticleAiSummaryFeedback.updated_at.desc())
+                    )
+                ).all()
+            )
+            for feedback in feedback_rows:
+                feedback_by_summary.setdefault(feedback.summary_id, []).append(feedback)
+        summaries = [
+            _serialize_admin_summary(
+                row,
+                title=title,
+                slug=slug,
+                feedback_rows=feedback_by_summary.get(row.id, []),
+            )
+            for row, title, slug in rows
+        ]
         return {"success": True, "summaries": summaries}
+
+
+@router.patch("/{summary_id}", summary="Edit a cached AI summary (admin)")
+async def edit_ai_summary(
+    summary_id: str, request: Request, admin: AdminUser, session: SessionDep
+) -> Any:
+    body = await read_json_body(request)
+    async with api_guard({"success": False, "message": "Server error"}):
+        await ensure_ai_summary_schema()
+        parsed = _parse_id(summary_id, "Invalid summary ID")
+        changes = _parse_summary_edit(body)
+        row = await session.get(ArticleAiSummary, parsed)
+        if row is None:
+            raise ApiError(404, {"success": False, "message": "AI summary not found"})
+        now = utcnow()
+        for field, value in changes.items():
+            setattr(row, field, value)
+        row.is_edited = True
+        row.edited_at = now
+        row.edited_by = str(admin.get("email") or "Admin")
+        row.updated_at = now
+        session.add(row)
+        await session.flush()
+        article_row = (
+            await session.execute(
+                select(Article.title, Article.slug).where(Article.id == row.article_id)
+            )
+        ).first()
+        feedback_rows = list(
+            (
+                await session.scalars(
+                    select(ArticleAiSummaryFeedback)
+                    .where(ArticleAiSummaryFeedback.summary_id == row.id)
+                    .order_by(ArticleAiSummaryFeedback.updated_at.desc())
+                )
+            ).all()
+        )
+        await session.commit()
+        title, slug = article_row if article_row else ("", "")
+        return {
+            "success": True,
+            "summary": _serialize_admin_summary(
+                row, title=title, slug=slug, feedback_rows=feedback_rows
+            ),
+        }
+
+
+@router.post("/{summary_id}/feedback", summary="Submit reader feedback for an AI summary")
+async def submit_ai_summary_feedback(
+    summary_id: str, request: Request, session: SessionDep
+) -> Any:
+    body = await read_json_body(request)
+    async with api_guard({"success": False, "message": "Server error"}):
+        await ensure_ai_summary_schema()
+        parsed = _parse_id(summary_id, "Invalid summary ID")
+        if not ai_summary_feedback_rate_limiter.allowed(request):
+            raise ApiError(
+                429,
+                {
+                    "success": False,
+                    "message": "Too many feedback requests. Please try again in a few minutes.",
+                },
+            )
+        visitor_id = str(body.get("visitorId") or "").strip()
+        if not _FEEDBACK_VISITOR_RE.fullmatch(visitor_id):
+            raise ApiError(400, {"success": False, "message": "Invalid visitor ID"})
+        vote = str(body.get("vote") or "").strip().lower()
+        if vote not in ("up", "down"):
+            raise ApiError(400, {"success": False, "message": "Vote must be up or down"})
+        reason: str | None = None
+        if vote == "down":
+            raw_reason = str(body.get("reason") or "").strip()
+            if len(raw_reason) > _MAX_FEEDBACK_REASON_CHARS:
+                raise ApiError(400, {"success": False, "message": "Feedback is too long"})
+            reason = raw_reason or None
+        row = await session.get(ArticleAiSummary, parsed)
+        if row is None:
+            raise ApiError(404, {"success": False, "message": "AI summary not found"})
+        now = utcnow()
+        statement = pg_insert(ArticleAiSummaryFeedback).values(
+            summary_id=parsed,
+            visitor_id=visitor_id,
+            vote=vote,
+            reason=reason,
+            created_at=now,
+            updated_at=now,
+        )
+        statement = statement.on_conflict_do_update(
+            index_elements=["summary_id", "visitor_id"],
+            set_={"vote": vote, "reason": reason, "updated_at": now},
+        )
+        await session.execute(statement)
+        await session.flush()
+        count_rows = (
+            await session.execute(
+                select(ArticleAiSummaryFeedback.vote, func.count())
+                .where(ArticleAiSummaryFeedback.summary_id == parsed)
+                .group_by(ArticleAiSummaryFeedback.vote)
+            )
+        ).all()
+        await session.commit()
+        counts = {"up": 0, "down": 0}
+        for vote_key, count in count_rows:
+            if vote_key in counts:
+                counts[vote_key] = int(count)
+        return {"success": True, "vote": vote, "reason": reason, "counts": counts}
 
 
 @router.post("/{article_id}/regenerate", summary="Regenerate an article AI summary (admin)")
@@ -247,6 +498,7 @@ async def regenerate_ai_summary(
 ) -> Any:
     body = await read_json_body(request)
     async with api_guard({"success": False, "message": "Server error"}):
+        await ensure_ai_summary_schema()
         article, category_name = await _load_article(session, _parse_id(article_id), allow_unpublished=True)
         language = _language_from(body.get("language") or request.query_params.get("lang"))
         digest = article_content_hash(article.title, article.content)
@@ -264,6 +516,7 @@ async def regenerate_ai_summary(
 @router.delete("/{summary_id}", summary="Delete a cached AI summary (admin)")
 async def delete_ai_summary(summary_id: str, _admin: AdminUser, session: SessionDep) -> Any:
     async with api_guard({"success": False, "message": "Server error"}):
+        await ensure_ai_summary_schema()
         parsed = _parse_id(summary_id, "Invalid summary ID")
         row = await session.get(ArticleAiSummary, parsed)
         if row is None:
