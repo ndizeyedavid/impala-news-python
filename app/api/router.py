@@ -21,6 +21,7 @@ from app.api.routers import (
     media,
     newsletter,
     popups,
+    shorts,
     upload,
 )
 
@@ -28,6 +29,7 @@ api_router = APIRouter(prefix="/api")
 api_router.include_router(health.router)
 api_router.include_router(auth.router)
 api_router.include_router(articles.router)
+api_router.include_router(shorts.router)
 api_router.include_router(ai.articles_router)
 api_router.include_router(ai.router)
 api_router.include_router(ai.chat_router)

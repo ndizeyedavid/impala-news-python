@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.routers.shorts import get_published_short_video
 from app.core.config import settings
 from app.core.deps import AdminUser, SessionDep, is_admin, optional_user
 from app.core.errors import ApiError
@@ -183,7 +184,9 @@ async def article_by_slug(
             .select_from(Comment)
             .where(Comment.article_id == article.id, Comment.is_approved.is_(True))
         )
-        return {"article": serialize_article(article, category=category, comments_count=int(count or 0))}
+        payload = serialize_article(article, category=category, comments_count=int(count or 0))
+        payload["shortVideo"] = await get_published_short_video(session, article.id)
+        return {"article": payload}
 
 
 @router.get("/search", summary="Search published articles")
@@ -259,6 +262,7 @@ async def get_article(
             .where(Article.id == article.id)
             .values(views=Article.views + 1, updated_at=utcnow())
         )
+        response_article["shortVideo"] = await get_published_short_video(session, article.id)
         return {"article": response_article}
 
 
