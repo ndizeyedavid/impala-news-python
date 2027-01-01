@@ -11,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.services.email_template import esc
 from app.services.mail import send_email
 
 logger = logging.getLogger("impala.login_otp")
@@ -93,32 +94,54 @@ def hash_device_token(token: str) -> str:
     return hashlib.sha256(str(token or "").encode()).hexdigest()
 
 
+def otp_logo_url() -> str:
+    return (
+        settings.email_logo_url
+        or "https://www.impalanews.com/normal-logo-full.png"
+    )
+
+
 def build_otp_email_html(code: str) -> str:
-    digits = "&nbsp;&nbsp;".join(str(code))
+    cells: list[str] = []
+    for index, digit in enumerate(str(code)):
+        if index:
+            cells.append(
+                '<td width="5" style="width:5px;font-size:0;line-height:0;">&nbsp;</td>'
+            )
+        cells.append(
+            f'<td width="36" height="50" align="center" valign="middle" bgcolor="#ffffff" '
+            f'style="width:36px;height:50px;border:1px solid #0b102d;background:#ffffff;'
+            f'color:#0b102d;font-family:Arial,Helvetica,sans-serif;font-size:24px;'
+            f'font-weight:700;line-height:50px;text-align:center;">{digit}</td>'
+        )
+    digits = "".join(cells)
     return f"""<!doctype html>
 <html>
   <body style="margin:0;padding:0;background:#f4f2ef;font-family:Arial,Helvetica,sans-serif;color:#20211c;">
-    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f4f2ef;padding:28px 12px;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#f4f2ef;padding:32px 12px;">
       <tr>
         <td align="center">
-          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:480px;background:#ffffff;border:1px solid #e2dfd7;border-radius:16px;overflow:hidden;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:460px;background:#ffffff;border:1px solid #e2dfd7;">
             <tr>
-              <td style="background:#0b102d;padding:20px 28px;color:#ffffff;font-size:18px;font-weight:700;letter-spacing:-0.02em;">
-                Impala<span style="color:#f81539;">.</span>News
-                <span style="display:inline-block;margin-left:8px;padding:2px 7px;border:1px solid rgba(255,255,255,0.28);border-radius:6px;font-size:10px;font-weight:600;letter-spacing:0.12em;text-transform:uppercase;color:#d7d9e6;">Admin</span>
+              <td style="height:4px;background:#f81539;font-size:0;line-height:0;">&nbsp;</td>
+            </tr>
+            <tr>
+              <td style="padding:26px 32px 0 32px;">
+                <img src="{esc(otp_logo_url())}" alt="Impala News" width="140" height="71" style="display:block;width:140px;height:71px;border:0;outline:none;text-decoration:none;" />
               </td>
             </tr>
             <tr>
-              <td style="padding:28px;">
-                <p style="margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;color:#c90d2b;">Admin sign-in verification</p>
-                <h1 style="margin:0 0 10px;font-size:22px;line-height:1.25;color:#20211c;">Your verification code</h1>
-                <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#5f5e57;">Enter this code to finish signing in to the Impala News admin dashboard. The code expires in 5 minutes and can only be used once.</p>
-                <div style="margin:0 0 18px;padding:18px 14px;border:1px solid #e2dfd7;border-radius:12px;background:#faf9f6;text-align:center;font-size:32px;font-weight:700;letter-spacing:0.18em;color:#0b102d;font-family:'Courier New',Courier,monospace;">{digits}</div>
-                <p style="margin:0;font-size:12px;line-height:1.6;color:#6a6860;">If you did not try to sign in, someone may have your password. Change it right away and contact the site owner.</p>
+              <td style="padding:22px 32px 28px 32px;">
+                <h1 style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:24px;line-height:1.25;font-weight:700;color:#20211c;">Your verification code</h1>
+                <p style="margin:0 0 22px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.65;color:#5f5e57;">Enter this code to finish signing in to the Impala News dashboard. It expires in 5 minutes and can only be used once.</p>
+                <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 22px;">
+                  <tr>{digits}</tr>
+                </table>
+                <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.6;color:#6a6860;">If you did not try to sign in, someone may have your password. Change it right away and contact the site owner.</p>
               </td>
             </tr>
             <tr>
-              <td style="padding:14px 28px;border-top:1px solid #ececec;font-size:11px;line-height:1.5;color:#8a8a8a;">
+              <td style="padding:14px 32px;border-top:1px solid #ececec;font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:1.5;color:#8a8a8a;">
                 This is an automated security email from Impala News.
               </td>
             </tr>

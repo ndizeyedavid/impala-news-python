@@ -8,6 +8,21 @@ from app.core.security import hash_password
 from tests.auth_helpers import login_with_otp
 
 
+def test_otp_email_template_matches_brand_rules():
+    from app.services.login_otp import build_otp_email_html
+
+    html = build_otp_email_html("075989")
+    assert "normal-logo-full.png" in html
+    assert "border-radius" not in html
+    assert "box-shadow" not in html
+    assert "ADMIN" not in html
+    assert "Admin" not in html
+    # Each of the 6 digits gets its own bordered cell.
+    assert html.count("width:36px;height:50px;border:1px solid #0b102d") == 6
+    for digit in "075989":
+        assert f">{digit}</td>" in html
+
+
 async def _make_user(db, password: str = "OtpPassword-123"):
     suffix = uuid.uuid4().hex[:8]
     email = f"otp-test-{suffix}@impala.test"
