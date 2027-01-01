@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.api.routers import (
+    admin_changelog,
     ads,
     advertisements,
     ai,
@@ -28,6 +29,7 @@ from app.api.routers import (
 api_router = APIRouter(prefix="/api")
 api_router.include_router(health.router)
 api_router.include_router(auth.router)
+api_router.include_router(admin_changelog.router)
 api_router.include_router(articles.router)
 api_router.include_router(shorts.router)
 api_router.include_router(ai.articles_router)
