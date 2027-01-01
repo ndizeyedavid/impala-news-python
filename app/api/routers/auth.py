@@ -282,6 +282,29 @@ async def verify_login_otp(request: Request, session: SessionDep) -> Any:
         raise ApiError(500, {"message": "Server error during login"}) from None
 
 
+@router.put("/profile", summary="Update the logged-in user's display name")
+async def update_profile(request: Request, user: CurrentUser, session: SessionDep) -> Any:
+    body = await read_json_body(request)
+    async with api_guard({"message": "Server error"}):
+        raw = body.get("name")
+        if not isinstance(raw, str):
+            raise ApiError(400, {"message": "Name must be between 2 and 80 characters"})
+        name = " ".join(raw.strip().split())
+        if len(name) < 2 or len(name) > 80:
+            raise ApiError(400, {"message": "Name must be between 2 and 80 characters"})
+
+        user_id = user.get("id")
+        if isinstance(user_id, bool) or not isinstance(user_id, int):
+            raise ApiError(401, {"message": "Invalid or expired token"})
+        db_user = await session.get(User, user_id)
+        if db_user is None:
+            raise ApiError(404, {"message": "User not found"})
+        db_user.name = name
+        db_user.updated_at = utcnow()
+        await session.flush()
+        return {"success": True, "user": serialize_user_me(db_user)}
+
+
 @router.get("/me", summary="Current user from token")
 async def me(request: Request, session: SessionDep) -> Any:
     auth_header = request.headers.get("authorization")
