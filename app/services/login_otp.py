@@ -106,13 +106,13 @@ def build_otp_email_html(code: str) -> str:
     for index, digit in enumerate(str(code)):
         if index:
             cells.append(
-                '<td width="5" style="width:5px;font-size:0;line-height:0;">&nbsp;</td>'
+                '<td width="6" style="width:6px;font-size:0;line-height:0;">&nbsp;</td>'
             )
         cells.append(
-            f'<td width="36" height="50" align="center" valign="middle" bgcolor="#ffffff" '
-            f'style="width:36px;height:50px;border:1px solid #0b102d;background:#ffffff;'
-            f'color:#0b102d;font-family:Arial,Helvetica,sans-serif;font-size:24px;'
-            f'font-weight:700;line-height:50px;text-align:center;">{digit}</td>'
+            f'<td width="38" height="52" align="center" valign="middle" bgcolor="#0b102d" '
+            f'style="width:38px;height:52px;border:1px solid #0b102d;background-color:#0b102d;'
+            f'color:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:24px;'
+            f'font-weight:700;line-height:52px;text-align:center;">{digit}</td>'
         )
     digits = "".join(cells)
     return f"""<!doctype html>
@@ -133,9 +133,15 @@ def build_otp_email_html(code: str) -> str:
             <tr>
               <td style="padding:22px 32px 28px 32px;">
                 <h1 style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:24px;line-height:1.25;font-weight:700;color:#20211c;">Your verification code</h1>
-                <p style="margin:0 0 22px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.65;color:#5f5e57;">Enter this code to finish signing in to the Impala News dashboard. It expires in 5 minutes and can only be used once.</p>
-                <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 22px;">
-                  <tr>{digits}</tr>
+                <p style="margin:0 0 24px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.65;color:#5f5e57;">Enter this code to finish signing in to the Impala News dashboard. It expires in 5 minutes and can only be used once.</p>
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 24px;">
+                  <tr>
+                    <td align="center" style="text-align:center;">
+                      <table role="presentation" align="center" cellspacing="0" cellpadding="0" border="0" style="margin:0 auto;border-collapse:separate;">
+                        <tr>{digits}</tr>
+                      </table>
+                    </td>
+                  </tr>
                 </table>
                 <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.6;color:#6a6860;">If you did not try to sign in, someone may have your password. Change it right away and contact the site owner.</p>
               </td>

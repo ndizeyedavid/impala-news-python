@@ -17,8 +17,10 @@ def test_otp_email_template_matches_brand_rules():
     assert "box-shadow" not in html
     assert "ADMIN" not in html
     assert "Admin" not in html
-    # Each of the 6 digits gets its own bordered cell.
-    assert html.count("width:36px;height:50px;border:1px solid #0b102d") == 6
+    # Each of the 6 digits gets its own centered navy cell.
+    assert html.count("width:38px;height:52px;border:1px solid #0b102d") == 6
+    assert 'align="center"' in html
+    assert "background-color:#0b102d" in html
     for digit in "075989":
         assert f">{digit}</td>" in html
 
