@@ -11,10 +11,14 @@ class UserRole(StrEnum):
     admin = "admin"
     editor = "editor"
     author = "author"
+    intern = "intern"
 
 
 class ArticleStatus(StrEnum):
     draft = "draft"
+    pending_review = "pending_review"
+    changes_requested = "changes_requested"
+    rejected = "rejected"
     published = "published"
     archived = "archived"
 

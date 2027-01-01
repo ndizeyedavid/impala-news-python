@@ -21,6 +21,7 @@ from app.core.security import (
 )
 from app.models.content import User
 from app.schemas.serializers import serialize_user_login, serialize_user_me
+from app.services.intern_schema import ensure_intern_schema
 from app.services.login_otp import (
     OTP_MAX_ATTEMPTS,
     OTP_RESEND_SECONDS,
@@ -72,6 +73,7 @@ async def login(request: Request, session: SessionDep) -> Any:
     if not js_truthy(email) or not js_truthy(password):
         raise ApiError(400, {"message": "Email and password are required"})
     try:
+        await ensure_intern_schema(session)
         user = await session.scalar(select(User).where(User.email == email))
         if user is None:
             raise ApiError(401, {"message": "Invalid credentials"})
@@ -79,6 +81,14 @@ async def login(request: Request, session: SessionDep) -> Any:
             raise TypeError("password must be a string")
         if not await verify_password_async(password, user.password_hash):
             raise ApiError(401, {"message": "Invalid credentials"})
+
+        is_active = await session.scalar(
+            text("SELECT is_active FROM users WHERE id = :id"), {"id": user.id}
+        )
+        if is_active is False:
+            raise ApiError(
+                403, {"message": "Account is inactive. Contact an administrator."}
+            )
 
         await ensure_login_security_schema(session)
 
@@ -206,6 +216,7 @@ async def verify_login_otp(request: Request, session: SessionDep) -> Any:
         raise ApiError(400, {"message": "Enter the 6-digit code from your email."})
 
     try:
+        await ensure_intern_schema(session)
         await ensure_login_security_schema(session)
         row = (
             await session.execute(
@@ -266,6 +277,13 @@ async def verify_login_otp(request: Request, session: SessionDep) -> Any:
         user = await session.get(User, int(user_id))
         if user is None:
             raise ApiError(401, {"message": "Invalid credentials"})
+        is_active = await session.scalar(
+            text("SELECT is_active FROM users WHERE id = :id"), {"id": user.id}
+        )
+        if is_active is False:
+            raise ApiError(
+                403, {"message": "Account is inactive. Contact an administrator."}
+            )
 
         response: dict[str, Any] = {
             "token": _issue_token(user),
@@ -322,6 +340,18 @@ async def me(request: Request, session: SessionDep) -> Any:
         user = await session.get(User, user_id)
         if user is None:
             raise ApiError(404, {"message": "User not found"})
+        try:
+            async with session.begin_nested():
+                is_active = await session.scalar(
+                    text("SELECT is_active FROM users WHERE id = :id"),
+                    {"id": user.id},
+                )
+                if is_active is False:
+                    raise ApiError(403, {"message": "Account is inactive"})
+        except ApiError:
+            raise
+        except Exception:
+            pass
         return {"user": serialize_user_me(user)}
     except ApiError:
         raise

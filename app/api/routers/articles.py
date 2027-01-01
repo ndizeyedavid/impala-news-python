@@ -7,7 +7,7 @@ import traceback
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.routers.shorts import get_published_short_video
@@ -455,6 +455,19 @@ async def track_view(article_id: str, session: SessionDep) -> Any:
         row = result.first()
         if row is None:
             raise ValueError("Article not found")
+        try:
+            async with session.begin_nested():
+                await session.execute(
+                    text(
+                        "INSERT INTO article_view_daily (article_id, day, views) "
+                        "VALUES (:id, (now() AT TIME ZONE 'utc')::date, 1) "
+                        "ON CONFLICT (article_id, day) "
+                        "DO UPDATE SET views = article_view_daily.views + 1"
+                    ),
+                    {"id": parsed_id},
+                )
+        except Exception:
+            pass
         return {"success": True, "views": row[0]}
 
 
