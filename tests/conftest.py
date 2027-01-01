@@ -93,13 +93,26 @@ async def client():
 
 
 @pytest_asyncio.fixture
-async def admin_token(client) -> str:
-    response = await client.post(
-        "/api/auth/login",
-        json={"email": TEST_ADMIN_EMAIL, "password": TEST_ADMIN_PASSWORD},
+def otp_codes(monkeypatch):
+    """Capture OTP codes instead of calling the email provider in tests."""
+    codes: list[dict[str, str]] = []
+
+    async def fake_send(to: str, code: str):
+        codes.append({"to": to, "code": code})
+        return {"sent": True, "provider": "test"}
+
+    monkeypatch.setattr("app.api.routers.auth.send_login_otp_email", fake_send)
+    return codes
+
+
+@pytest_asyncio.fixture
+async def admin_token(client, otp_codes) -> str:
+    from tests.auth_helpers import login_with_otp
+
+    data = await login_with_otp(
+        client, TEST_ADMIN_EMAIL, TEST_ADMIN_PASSWORD, otp_codes
     )
-    assert response.status_code == 200, response.text
-    return response.json()["token"]
+    return data["token"]
 
 
 @pytest_asyncio.fixture
